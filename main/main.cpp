@@ -15,11 +15,11 @@
 #include "ds3_wifi.h"
 #include "ds3_web.h"
 
-static const char *TAG = "cardputer_sixaxis";
+static const char *TAG = "pocketpad_adv";
 
 extern "C" void app_main(void)
 {
-    ESP_LOGI(TAG, "=== Cardputer-SixAxis (Genuine Sony DS3 054C:0268) ===");
+    ESP_LOGI(TAG, "=== PocketPad-ADV (PS3 DS3 / Xbox 360) ===");
 
     auto cfg = M5.config();
     M5.begin(cfg);

@@ -221,7 +221,7 @@ void ds3_ui_render(bool force)
     s_canvas.fillRect(0, 120, 240, 15, 0x10A2);
     if (ns.state == DS3_WIFI_AP_SETUP) {
         s_canvas.setTextColor(TFT_ORANGE);
-        s_canvas.drawString("AP:SixAxis-Setup 192.168.4.1", 4, 124);
+        s_canvas.drawString("AP:PocketPad-Setup 192.168.4.1", 4, 124);
     } else if (ns.state == DS3_WIFI_STA_CONNECTED) {
         char ip_line[32];
         snprintf(ip_line, sizeof(ip_line), "IP:%s", ns.ip);

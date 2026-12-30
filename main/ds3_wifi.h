@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define DS3_SETUP_AP_SSID "Cardputer-SixAxis-Setup"
+#define DS3_SETUP_AP_SSID "PocketPad-ADV-Setup"
 
 void ds3_wifi_init(void);
 void ds3_wifi_start_setup_ap(void);
