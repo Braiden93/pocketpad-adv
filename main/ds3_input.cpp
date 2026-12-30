@@ -113,6 +113,13 @@ void ds3_input_update(void)
                 if (row == 1 && col == 2 && s_key_down[2][0]) {
                     ds3_wifi_start_setup_ap();
                 }
+                // Fn (2, 0) + M (3, 9): toggle PS3 <-> Xbox 360 USB mode & reboot
+                if (row == 3 && col == 9 && s_key_down[2][0]) {
+                    ds3_usb_mode_t next = (ds3_usb_get_mode() == DS3_USB_MODE_PS3)
+                                          ? DS3_USB_MODE_XBOX360
+                                          : DS3_USB_MODE_PS3;
+                    ds3_usb_switch_mode_and_reboot(next);
+                }
             }
         }
 

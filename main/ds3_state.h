@@ -53,6 +53,11 @@ typedef struct {
 } ds3_host_status_t;
 
 typedef enum {
+    DS3_USB_MODE_PS3 = 0,
+    DS3_USB_MODE_XBOX360 = 1,
+} ds3_usb_mode_t;
+
+typedef enum {
     WASD_MODE_DPAD = 0,
     WASD_MODE_LSTICK = 1,
 } ds3_wasd_mode_t;
