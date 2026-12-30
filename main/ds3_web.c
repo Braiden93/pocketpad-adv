@@ -112,7 +112,7 @@ static const char s_pad_html[] =
 ".dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}"
 ".sticks{display:flex;justify-content:space-around;font-size:12px;color:#94a3b8;margin-top:8px;font-family:monospace}"
 "</style></head><body>"
-"<div class=top><h1>Cardputer-SixAxis</h1><a class=cfg href=/wifi>Wi-Fi Setup</a></div>"
+"<div class=top><h1>Cardputer-SixAxis</h1><div style='display:flex;gap:6px'><a class=cfg href='#' id=mbtn onclick='toggleMode();return false'>Mode: --</a><a class=cfg href=/wifi>Wi-Fi</a></div></div>"
 "<div class=bar>"
 "<div id=ws class='pill bad'>WS: Connecting</div>"
 "<div id=usb class='pill bad'>PS3 USB: --</div>"
@@ -147,7 +147,11 @@ static const char s_pad_html[] =
 "<script>"
 "let ws=null,touchMask=0,txCount=0,lastSent=0,pingSent=0,lastGpId='';"
 "const lastBuf=new Uint8Array(10),curBuf=new Uint8Array(10);"
-"const elWs=document.getElementById('ws'),elUsb=document.getElementById('usb'),elHz=document.getElementById('hz');"
+"const elWs=document.getElementById('ws'),elUsb=document.getElementById('usb'),elHz=document.getElementById('hz'),elMode=document.getElementById('mbtn');"
+"let curMode='ps3';"
+"async function loadMode(){try{const r=await fetch('/api/status');const j=await r.json();curMode=j.mode||'ps3';elMode.textContent=curMode==='x360'?'Xbox 360':'PS3 DS3';}catch(e){}}"
+"async function toggleMode(){const next=curMode==='x360'?'ps3':'x360';if(!confirm('Switch USB mode to '+(next==='x360'?'Xbox 360 (XInput + XSM3)':'PS3 DualShock 3')+' and reboot Cardputer?'))return;elMode.textContent='Rebooting...';try{await fetch('/api/mode',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:next})});}catch(e){}setTimeout(()=>location.reload(),3500);}"
+"loadMode();"
 "const elGn=document.getElementById('gname'),elLs=document.getElementById('ls'),elRs=document.getElementById('rs'),elTr=document.getElementById('tr');"
 "function connectWS(){"
 " const proto=location.protocol==='https:'?'wss':'ws';"
@@ -272,14 +276,36 @@ static esp_err_t handle_status(httpd_req_t *req)
     ds3_wifi_get_status(&ns);
     ds3_usb_get_host_status(&hs);
 
-    char out[256];
+    char out[280];
     int n = snprintf(out, sizeof(out),
-                     "{\"state\":%d,\"ip\":\"%s\",\"ssid\":\"%s\",\"usb\":%s,\"leds\":%u,\"rumble\":%u}",
-                     (int)ns.state, ns.ip, ns.ssid,
+                     "{\"state\":%d,\"mode\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"usb\":%s,\"leds\":%u,\"rumble\":%u}",
+                     (int)ns.state,
+                     ds3_usb_get_mode() == DS3_USB_MODE_XBOX360 ? "x360" : "ps3",
+                     ns.ip, ns.ssid,
                      (hs.usb_mounted && !hs.usb_suspended) ? "true" : "false",
                      hs.player_leds, hs.rumble_large);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, out, n);
+}
+
+static esp_err_t handle_mode(httpd_req_t *req)
+{
+    int len = req->content_len;
+    if (len <= 0 || len > 128) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad body");
+    }
+    char body[129];
+    int got = httpd_req_recv(req, body, len);
+    if (got <= 0) {
+        return httpd_resp_send_500(req);
+    }
+    body[got] = '\0';
+
+    ds3_usb_mode_t next = (strstr(body, "x360") != NULL) ? DS3_USB_MODE_XBOX360 : DS3_USB_MODE_PS3;
+    ds3_usb_switch_mode_and_reboot(next);
+
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true}");
 }
 
 // Minimal JSON string field extractor for {"ssid":"...","pass":"..."}
@@ -428,6 +454,7 @@ void ds3_web_init(void)
     static const httpd_uri_t uri_wifi    = { .uri = "/wifi",        .method = HTTP_GET,  .handler = handle_wifi_page };
     static const httpd_uri_t uri_scan    = { .uri = "/api/scan",    .method = HTTP_GET,  .handler = handle_scan };
     static const httpd_uri_t uri_status  = { .uri = "/api/status",  .method = HTTP_GET,  .handler = handle_status };
+    static const httpd_uri_t uri_mode    = { .uri = "/api/mode",    .method = HTTP_POST, .handler = handle_mode };
     static const httpd_uri_t uri_connect = { .uri = "/api/connect", .method = HTTP_POST, .handler = handle_connect };
     static const httpd_uri_t uri_ws      = { .uri = "/ws",          .method = HTTP_GET,  .handler = handle_ws, .is_websocket = true };
 
@@ -435,6 +462,7 @@ void ds3_web_init(void)
     httpd_register_uri_handler(s_server, &uri_wifi);
     httpd_register_uri_handler(s_server, &uri_scan);
     httpd_register_uri_handler(s_server, &uri_status);
+    httpd_register_uri_handler(s_server, &uri_mode);
     httpd_register_uri_handler(s_server, &uri_connect);
     httpd_register_uri_handler(s_server, &uri_ws);
     httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, handle_404_captive);

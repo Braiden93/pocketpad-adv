@@ -14,11 +14,15 @@
  */
 
 #include "ds3_usb.h"
+#include "x360_usb.h"
 
 #include <string.h>
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_system.h"
 #include "esp_timer.h"
+#include "nvs_flash.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "tinyusb.h"
@@ -145,6 +149,7 @@ static uint64_t s_web_last_us = 0;
 #define WEB_INPUT_TIMEOUT_US 500000ULL
 static ds3_host_status_t s_status = {0};
 static TaskHandle_t s_tx_task = NULL;
+static ds3_usb_mode_t s_usb_mode = DS3_USB_MODE_PS3;
 
 static uint8_t s_ds3_mac[6] = { 0x00, 0x1B, 0xDC, 0x4F, 0x55, 0x80 };
 static uint8_t s_master_mac[6] = { 0 };
@@ -392,10 +397,11 @@ static void ds3_usb_tx_task(void *arg)
             continue;
         }
 
-        // If USB IN endpoint is momentarily busy, wait 1 ms instead of dropping the update
-        if (!tud_hid_ready()) {
+        bool ready = (s_usb_mode == DS3_USB_MODE_XBOX360) ? x360_usb_ready() : tud_hid_ready();
+        if (!ready) {
             vTaskDelay(pdMS_TO_TICKS(1));
-            if (!tud_hid_ready()) {
+            ready = (s_usb_mode == DS3_USB_MODE_XBOX360) ? x360_usb_ready() : tud_hid_ready();
+            if (!ready) {
                 continue;
             }
         }
@@ -405,8 +411,14 @@ static void ds3_usb_tx_task(void *arg)
         compute_effective_locked(&snap);
         portEXIT_CRITICAL(&s_lock);
 
-        build_ds3_payload(&snap, payload);
-        if (tud_hid_report(0x01, payload, sizeof(payload))) {
+        bool sent = false;
+        if (s_usb_mode == DS3_USB_MODE_XBOX360) {
+            sent = x360_usb_send_report(&snap);
+        } else {
+            build_ds3_payload(&snap, payload);
+            sent = tud_hid_report(0x01, payload, sizeof(payload));
+        }
+        if (sent) {
             portENTER_CRITICAL(&s_lock);
             s_status.tx_reports++;
             portEXIT_CRITICAL(&s_lock);
@@ -414,34 +426,83 @@ static void ds3_usb_tx_task(void *arg)
     }
 }
 
+static ds3_usb_mode_t load_usb_mode(void)
+{
+    nvs_handle_t h;
+    uint8_t val = 0;
+    if (nvs_open("usb_cfg", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "mode", &val);
+        nvs_close(h);
+    }
+    return (val == (uint8_t)DS3_USB_MODE_XBOX360) ? DS3_USB_MODE_XBOX360 : DS3_USB_MODE_PS3;
+}
+
+static void reboot_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+}
+
+ds3_usb_mode_t ds3_usb_get_mode(void)
+{
+    return s_usb_mode;
+}
+
+void ds3_usb_switch_mode_and_reboot(ds3_usb_mode_t new_mode)
+{
+    nvs_handle_t h;
+    if (nvs_open("usb_cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_u8(h, "mode", (uint8_t)new_mode);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "Switching USB mode -> %s, rebooting...",
+             new_mode == DS3_USB_MODE_XBOX360 ? "Xbox 360" : "PS3");
+    xTaskCreate(reboot_task, "mode_rst", 2048, NULL, 5, NULL);
+}
+
 void ds3_usb_init(void)
 {
-    // Derive unique last 3 bytes of virtual DS3 BT MAC from chip eFuse MAC
-    uint8_t base_mac[6] = {0};
-    if (esp_efuse_mac_get_default(base_mac) == ESP_OK) {
-        s_ds3_mac[3] = base_mac[3];
-        s_ds3_mac[4] = base_mac[4];
-        s_ds3_mac[5] = base_mac[5];
+    esp_err_t ret = nvs_flash_init();
+    if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        ret = nvs_flash_init();
     }
+    ESP_ERROR_CHECK(ret);
 
-    const tinyusb_config_t tusb_cfg = {
-        .device_descriptor       = &s_ds3_device_desc,
-        .string_descriptor       = s_ds3_string_desc,
-        .string_descriptor_count = sizeof(s_ds3_string_desc) / sizeof(s_ds3_string_desc[0]),
-        .external_phy            = false,
+    s_usb_mode = load_usb_mode();
+
+    tinyusb_config_t tusb_cfg = {0};
+    if (s_usb_mode == DS3_USB_MODE_XBOX360) {
+        x360_usb_prepare();
+        x360_usb_fill_config(&tusb_cfg);
+    } else {
+        // Derive unique last 3 bytes of virtual DS3 BT MAC from chip eFuse MAC
+        uint8_t base_mac[6] = {0};
+        if (esp_efuse_mac_get_default(base_mac) == ESP_OK) {
+            s_ds3_mac[3] = base_mac[3];
+            s_ds3_mac[4] = base_mac[4];
+            s_ds3_mac[5] = base_mac[5];
+        }
+        tusb_cfg.device_descriptor       = &s_ds3_device_desc;
+        tusb_cfg.string_descriptor       = s_ds3_string_desc;
+        tusb_cfg.string_descriptor_count = sizeof(s_ds3_string_desc) / sizeof(s_ds3_string_desc[0]);
+        tusb_cfg.external_phy            = false;
 #if (TUD_OPT_HIGH_SPEED)
-        .fs_configuration_descriptor = s_ds3_config_desc,
-        .hs_configuration_descriptor = s_ds3_config_desc,
-        .qualifier_descriptor        = NULL,
+        tusb_cfg.fs_configuration_descriptor = s_ds3_config_desc;
+        tusb_cfg.hs_configuration_descriptor = s_ds3_config_desc;
+        tusb_cfg.qualifier_descriptor        = NULL;
 #else
-        .configuration_descriptor = s_ds3_config_desc,
+        tusb_cfg.configuration_descriptor    = s_ds3_config_desc;
 #endif
-    };
+    }
 
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
     // Pin USB HID TX task to Core 1 alongside TinyUSB (isolated from Wi-Fi/lwIP on Core 0)
     xTaskCreatePinnedToCore(ds3_usb_tx_task, "ds3_usb_tx", 4096, NULL, 7, &s_tx_task, 1);
-    ESP_LOGI(TAG, "Sony DualShock 3 USB HID initialized (054C:0268)");
+    ESP_LOGI(TAG, "USB initialized in %s mode",
+             s_usb_mode == DS3_USB_MODE_XBOX360 ? "Xbox 360 (045E:028E + XSM3)" : "PS3 DS3 (054C:0268)");
 }
 
 void ds3_usb_set_local_input(const ds3_input_state_t *state)
@@ -513,6 +574,12 @@ void ds3_usb_get_host_status(ds3_host_status_t *out)
     portEXIT_CRITICAL(&s_lock);
     out->usb_mounted   = tud_mounted();
     out->usb_suspended = tud_suspended();
+    if (s_usb_mode == DS3_USB_MODE_XBOX360) {
+        out->player_leds  = x360_usb_get_leds();
+        out->rumble_small = x360_usb_get_rumble_small();
+        out->rumble_large = x360_usb_get_rumble_large();
+        out->host_enabled = x360_usb_is_authenticated();
+    }
 }
 
 bool ds3_usb_is_connected(void)

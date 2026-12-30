@@ -7,6 +7,8 @@ extern "C" {
 #endif
 
 void ds3_usb_init(void);
+ds3_usb_mode_t ds3_usb_get_mode(void);
+void ds3_usb_switch_mode_and_reboot(ds3_usb_mode_t new_mode);
 void ds3_usb_set_local_input(const ds3_input_state_t *state);
 void ds3_usb_set_web_input(const ds3_input_state_t *state);
 void ds3_usb_clear_web_input(void);

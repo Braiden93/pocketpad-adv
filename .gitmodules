@@ -7,3 +7,6 @@
 [submodule "components/mooncake_log"]
 	path = components/mooncake_log
 	url = https://github.com/Forairaaaaa/mooncake_log.git
+[submodule "components/libxsm3"]
+	path = components/libxsm3
+	url = https://github.com/InvoxiPlayGames/libxsm3.git

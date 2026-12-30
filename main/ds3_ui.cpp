@@ -76,7 +76,7 @@ static void draw_help_screen(void)
     s_canvas.drawString("Q/1 O/P : L1/L2  R1/R2", 6, y); y += 13;
     s_canvas.drawString("Z / M   : L3 / R3", 6, y); y += 13;
     s_canvas.drawString("V / B   : SELECT / START", 6, y); y += 13;
-    s_canvas.drawString("SPC/G0/`: PS  |  Fn+W: Wi-Fi AP", 6, y);
+    s_canvas.drawString("SPC/G0  : PS/Guide | Fn+W:AP Fn+M:Mode", 6, y);
 }
 
 void ds3_ui_render(bool force)
@@ -145,9 +145,10 @@ void ds3_ui_render(bool force)
     s_canvas.fillScreen(0x0841);
 
     // Top status bar
+    bool is_x360 = (ds3_usb_get_mode() == DS3_USB_MODE_XBOX360);
     s_canvas.fillRect(0, 0, 240, 18, 0x10A2);
-    s_canvas.setTextColor(TFT_WHITE);
-    s_canvas.drawString("PS3 DS3", 6, 5);
+    s_canvas.setTextColor(is_x360 ? TFT_GREEN : TFT_WHITE);
+    s_canvas.drawString(is_x360 ? "XBOX360" : "PS3 DS3", 6, 5);
 
     // USB status badge
     uint16_t usb_col = usb_ok ? TFT_GREEN : TFT_RED;
