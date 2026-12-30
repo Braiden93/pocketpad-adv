@@ -1,0 +1,26 @@
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "ds3_usb.c"
+        "ds3_input.cpp"
+        "ds3_ui.cpp"
+        "ds3_wifi.c"
+        "ds3_web.c"
+        "hal/adafruit_tca8418/Adafruit_TCA8418.cpp"
+    INCLUDE_DIRS
+        "."
+        "hal"
+        "hal/adafruit_tca8418"
+    REQUIRES
+        M5Unified
+        M5GFX
+        mooncake_log
+        esp_tinyusb
+        driver
+        esp_timer
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_server
+        nvs_flash
+)
