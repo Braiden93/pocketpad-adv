@@ -20,6 +20,7 @@
 
 #include "esp_log.h"
 #include "esp_http_server.h"
+#include "lwip/sockets.h"
 
 static const char *TAG = "ds3_web";
 static httpd_handle_t s_server = NULL;
@@ -144,7 +145,8 @@ static const char s_pad_html[] =
 "</div>"
 "</div>"
 "<script>"
-"let ws=null,touchMask=0,txCount=0,lastSent=0,lastBuf=new Uint8Array(10);"
+"let ws=null,touchMask=0,txCount=0,lastSent=0,pingSent=0,lastGpId='';"
+"const lastBuf=new Uint8Array(10),curBuf=new Uint8Array(10);"
 "const elWs=document.getElementById('ws'),elUsb=document.getElementById('usb'),elHz=document.getElementById('hz');"
 "const elGn=document.getElementById('gname'),elLs=document.getElementById('ls'),elRs=document.getElementById('rs'),elTr=document.getElementById('tr');"
 "function connectWS(){"
@@ -156,6 +158,7 @@ static const char s_pad_html[] =
 " ws.onmessage=(ev)=>{"
 "  const d=new Uint8Array(ev.data);"
 "  if(d.length>=4 && d[0]===0x44){"
+"   if(pingSent>0){const rtt=Math.round(performance.now()-pingSent);elWs.textContent='WS: '+rtt+' ms';pingSent=0;}"
 "   const u=(d[1]&1)!==0;elUsb.textContent=u?'PS3 USB: OK':'PS3 USB: NO';elUsb.className='pill '+(u?'ok':'bad');"
 "   for(let i=0;i<4;i++) document.getElementById('p'+(i+1)).classList.toggle('on',(d[2]&(1<<i))!==0);"
 "   if(d[3]>0) tryRumble(d[3]/255);"
@@ -168,8 +171,8 @@ static const char s_pad_html[] =
 "}"
 "document.querySelectorAll('.btn[data-b]').forEach(el=>{"
 " const bit=1<<parseInt(el.dataset.b,10);"
-" const dn=(e)=>{e.preventDefault();touchMask|=bit;el.classList.add('on');};"
-" const up=(e)=>{e.preventDefault();touchMask&=~bit;el.classList.remove('on');};"
+" const dn=(e)=>{e.preventDefault();touchMask|=bit;el.classList.add('on');poll();};"
+" const up=(e)=>{e.preventDefault();touchMask&=~bit;el.classList.remove('on');poll();};"
 " el.addEventListener('pointerdown',dn);el.addEventListener('pointerup',up);"
 " el.addEventListener('pointerleave',up);el.addEventListener('pointercancel',up);"
 "});"
@@ -180,7 +183,7 @@ static const char s_pad_html[] =
 " let gp=null;for(const g of gps){if(g&&g.connected){gp=g;break;}}"
 " let mask=touchMask,lx=128,ly=128,rx=128,ry=128,l2=0,r2=0;"
 " if(gp){"
-"  elGn.textContent='Connected: '+gp.id;"
+"  if(gp.id!==lastGpId){lastGpId=gp.id;elGn.textContent='Connected: '+gp.id;}"
 "  const b=gp.buttons;"
 "  const P=(i)=>b[i]&&(b[i].pressed||b[i].value>0.5);"
 "  if(P(8)) mask|=1<<0;"
@@ -191,8 +194,8 @@ static const char s_pad_html[] =
 "  if(P(15)) mask|=1<<5;"
 "  if(P(13)) mask|=1<<6;"
 "  if(P(14)) mask|=1<<7;"
-"  l2=b[6]?clamp255(b[6].value*255):0; if(l2>20) mask|=1<<8;"
-"  r2=b[7]?clamp255(b[7].value*255):0; if(r2>20) mask|=1<<9;"
+"  l2=b[6]?clamp255(b[6].value*255):0; if(l2>5) mask|=1<<8;"
+"  r2=b[7]?clamp255(b[7].value*255):0; if(r2>5) mask|=1<<9;"
 "  if(P(4)) mask|=1<<10;"
 "  if(P(5)) mask|=1<<11;"
 "  if(P(3)) mask|=1<<12;"
@@ -204,16 +207,29 @@ static const char s_pad_html[] =
 " }"
 " if((touchMask&(1<<8))&&l2===0) l2=255;"
 " if((touchMask&(1<<9))&&r2===0) r2=255;"
-" const buf=new Uint8Array([0x53,mask&0xFF,(mask>>8)&0xFF,(mask>>16)&0x01,lx,ly,rx,ry,l2,r2]);"
-" let changed=false;for(let i=0;i<10;i++) if(buf[i]!==lastBuf[i]){changed=true;break;}"
+" curBuf[0]=0x53;curBuf[1]=mask&0xFF;curBuf[2]=(mask>>8)&0xFF;curBuf[3]=(mask>>16)&0x01;"
+" curBuf[4]=lx;curBuf[5]=ly;curBuf[6]=rx;curBuf[7]=ry;curBuf[8]=l2;curBuf[9]=r2;"
+" const btnChanged=(curBuf[1]!==lastBuf[1])||(curBuf[2]!==lastBuf[2])||(curBuf[3]!==lastBuf[3]);"
+" let anyChanged=btnChanged;"
+" if(!anyChanged){for(let i=4;i<10;i++) if(curBuf[i]!==lastBuf[i]){anyChanged=true;break;}}"
 " const now=performance.now();"
-" if(ws&&ws.readyState===1&&(changed||(now-lastSent)>=40)){"
-"  ws.send(buf);lastBuf.set(buf);lastSent=now;txCount++;"
+" const keepalive=(now-lastSent)>=40;"
+" if(ws&&ws.readyState===1&&(anyChanged||keepalive)){"
+"  if(btnChanged||ws.bufferedAmount<=32){"
+"   ws.send(curBuf);lastBuf.set(curBuf);lastSent=now;txCount++;"
+"  }"
 " }"
-" elLs.textContent='L:'+lx+','+ly;elRs.textContent='R:'+rx+','+ry;elTr.textContent='L2:'+l2+' R2:'+r2;"
+"}"
+"let uiLx=-1,uiLy=-1,uiRx=-1,uiRy=-1,uiL2=-1,uiR2=-1;"
+"function uiLoop(){"
+" if(curBuf[4]!==uiLx||curBuf[5]!==uiLy){uiLx=curBuf[4];uiLy=curBuf[5];elLs.textContent='L:'+uiLx+','+uiLy;}"
+" if(curBuf[6]!==uiRx||curBuf[7]!==uiRy){uiRx=curBuf[6];uiRy=curBuf[7];elRs.textContent='R:'+uiRx+','+uiRy;}"
+" if(curBuf[8]!==uiL2||curBuf[9]!==uiR2){uiL2=curBuf[8];uiR2=curBuf[9];elTr.textContent='L2:'+uiL2+' R2:'+uiR2;}"
+" requestAnimationFrame(uiLoop);"
 "}"
 "setInterval(poll,4);"
-"setInterval(()=>{elHz.textContent=txCount+' Hz';txCount=0;if(ws&&ws.readyState===1)ws.send(new Uint8Array([0x50]));},1000);"
+"setInterval(()=>{elHz.textContent=txCount+' Hz';txCount=0;if(ws&&ws.readyState===1&&ws.bufferedAmount<=32){pingSent=performance.now();ws.send(new Uint8Array([0x50]));}},1000);"
+"requestAnimationFrame(uiLoop);"
 "connectWS();"
 "</script></body></html>";
 
@@ -319,8 +335,14 @@ static esp_err_t handle_connect(httpd_req_t *req)
 static esp_err_t handle_ws(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
+        // Disable Nagle's algorithm so 10-byte controller frames never stall 40-200 ms
+        int fd = httpd_req_to_sockfd(req);
+        if (fd >= 0) {
+            int nodelay = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+        }
         s_ws_clients++;
-        ESP_LOGI(TAG, "WS client connected (count=%d)", s_ws_clients);
+        ESP_LOGI(TAG, "WS client connected (count=%d, TCP_NODELAY=1)", s_ws_clients);
         return ESP_OK;
     }
 
@@ -394,6 +416,8 @@ void ds3_web_init(void)
     cfg.stack_size = 8192;
     cfg.max_open_sockets = 7;
     cfg.lru_purge_enable = true;
+    cfg.core_id = 0;         // Network plane (Core 0 with Wi-Fi + lwIP)
+    cfg.task_priority = 8;   // Prioritize incoming controller packets over UI/idle
 
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start HTTP server");

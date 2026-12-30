@@ -144,6 +144,7 @@ static ds3_input_state_t s_web_input = {
 static uint64_t s_web_last_us = 0;
 #define WEB_INPUT_TIMEOUT_US 500000ULL
 static ds3_host_status_t s_status = {0};
+static TaskHandle_t s_tx_task = NULL;
 
 static uint8_t s_ds3_mac[6] = { 0x00, 0x1B, 0xDC, 0x4F, 0x55, 0x80 };
 static uint8_t s_master_mac[6] = { 0 };
@@ -384,20 +385,32 @@ static void ds3_usb_tx_task(void *arg)
     uint8_t payload[48];
 
     while (1) {
-        if (tud_mounted() && !tud_suspended() && tud_hid_ready()) {
-            ds3_input_state_t snap;
-            portENTER_CRITICAL(&s_lock);
-            compute_effective_locked(&snap);
-            portEXIT_CRITICAL(&s_lock);
+        // Wake immediately on new input, or send 250 Hz keepalive every 4 ms
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(4));
 
-            build_ds3_payload(&snap, payload);
-            if (tud_hid_report(0x01, payload, sizeof(payload))) {
-                portENTER_CRITICAL(&s_lock);
-                s_status.tx_reports++;
-                portEXIT_CRITICAL(&s_lock);
+        if (!tud_mounted() || tud_suspended()) {
+            continue;
+        }
+
+        // If USB IN endpoint is momentarily busy, wait 1 ms instead of dropping the update
+        if (!tud_hid_ready()) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+            if (!tud_hid_ready()) {
+                continue;
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(4)); // 250 Hz report rate
+
+        ds3_input_state_t snap;
+        portENTER_CRITICAL(&s_lock);
+        compute_effective_locked(&snap);
+        portEXIT_CRITICAL(&s_lock);
+
+        build_ds3_payload(&snap, payload);
+        if (tud_hid_report(0x01, payload, sizeof(payload))) {
+            portENTER_CRITICAL(&s_lock);
+            s_status.tx_reports++;
+            portEXIT_CRITICAL(&s_lock);
+        }
     }
 }
 
@@ -426,26 +439,41 @@ void ds3_usb_init(void)
     };
 
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
-    xTaskCreatePinnedToCore(ds3_usb_tx_task, "ds3_usb_tx", 4096, NULL, 6, NULL, 0);
+    // Pin USB HID TX task to Core 1 alongside TinyUSB (isolated from Wi-Fi/lwIP on Core 0)
+    xTaskCreatePinnedToCore(ds3_usb_tx_task, "ds3_usb_tx", 4096, NULL, 7, &s_tx_task, 1);
     ESP_LOGI(TAG, "Sony DualShock 3 USB HID initialized (054C:0268)");
 }
 
 void ds3_usb_set_local_input(const ds3_input_state_t *state)
 {
     if (!state) return;
+    bool changed = false;
     portENTER_CRITICAL(&s_lock);
-    s_local_input = *state;
+    if (memcmp(&s_local_input, state, sizeof(s_local_input)) != 0) {
+        s_local_input = *state;
+        changed = true;
+    }
     portEXIT_CRITICAL(&s_lock);
+    if (changed && s_tx_task) {
+        xTaskNotifyGive(s_tx_task);
+    }
 }
 
 void ds3_usb_set_web_input(const ds3_input_state_t *state)
 {
     if (!state) return;
     uint64_t now = (uint64_t)esp_timer_get_time();
+    bool changed = false;
     portENTER_CRITICAL(&s_lock);
-    s_web_input = *state;
+    if (memcmp(&s_web_input, state, sizeof(s_web_input)) != 0) {
+        s_web_input = *state;
+        changed = true;
+    }
     s_web_last_us = now;
     portEXIT_CRITICAL(&s_lock);
+    if (changed && s_tx_task) {
+        xTaskNotifyGive(s_tx_task);
+    }
 }
 
 void ds3_usb_clear_web_input(void)
@@ -455,6 +483,9 @@ void ds3_usb_clear_web_input(void)
     s_web_input.lx = s_web_input.ly = s_web_input.rx = s_web_input.ry = 0x80;
     s_web_last_us = 0;
     portEXIT_CRITICAL(&s_lock);
+    if (s_tx_task) {
+        xTaskNotifyGive(s_tx_task);
+    }
 }
 
 void ds3_usb_get_effective_input(ds3_input_state_t *out)

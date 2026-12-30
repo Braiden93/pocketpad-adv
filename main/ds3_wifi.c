@@ -109,8 +109,10 @@ static void start_sta_internal(const char *ssid, const char *pass)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
+    ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20));
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_wifi_set_max_tx_power(84); // Max TX power (20 dBm clamp on ESP32-S3)
 }
 
 void ds3_wifi_start_setup_ap(void)
@@ -134,6 +136,7 @@ void ds3_wifi_start_setup_ap(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_ps(WIFI_PS_NONE);
+    esp_wifi_set_max_tx_power(84);
 
     portENTER_CRITICAL(&s_lock);
     s_net.state = DS3_WIFI_AP_SETUP;
@@ -184,6 +187,7 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)data;
         s_sta_retries = 0;
         esp_wifi_set_ps(WIFI_PS_NONE);
+        esp_wifi_set_max_tx_power(84);
 
         char ip_str[16];
         snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ev->ip_info.ip));

@@ -15,6 +15,8 @@
 
 static M5Canvas s_canvas(&M5.Display);
 static uint64_t s_last_draw_us = 0;
+static uint64_t s_last_batt_us = 0;
+static int      s_cached_batt  = 100;
 static uint32_t s_last_buttons = 0xFFFFFFFF;
 static uint8_t  s_last_sticks[4] = {0};
 static uint8_t  s_last_leds = 0xFF;
@@ -91,10 +93,17 @@ void ds3_ui_render(bool force)
     bool web_ok = ds3_usb_is_web_active();
 
     uint64_t now = esp_timer_get_time();
+    // Cap LCD refresh to 10 FPS (100 ms) so SPI/CPU stay completely out of the input path
+    if (!force && (now - s_last_draw_us < 100000ULL)) {
+        return;
+    }
+
+    // Quantize stick deltas (>=8 units) so tiny analog noise never triggers SPI redraws
+    uint8_t qlx = in.lx >> 3, qly = in.ly >> 3, qrx = in.rx >> 3, qry = in.ry >> 3;
     bool changed = force
         || (in.buttons != s_last_buttons)
-        || (in.lx != s_last_sticks[0]) || (in.ly != s_last_sticks[1])
-        || (in.rx != s_last_sticks[2]) || (in.ry != s_last_sticks[3])
+        || (qlx != s_last_sticks[0]) || (qly != s_last_sticks[1])
+        || (qrx != s_last_sticks[2]) || (qry != s_last_sticks[3])
         || (hs.player_leds != s_last_leds)
         || (usb_ok != s_last_usb)
         || (web_ok != s_last_web)
@@ -103,17 +112,20 @@ void ds3_ui_render(bool force)
         || (mode != s_last_mode)
         || (help != s_last_help);
 
-    if (!changed && (now - s_last_draw_us < 250000ULL)) {
+    if (!changed && (now - s_last_draw_us < 1000000ULL)) {
         return;
     }
-    if (changed && !force && (now - s_last_draw_us < 25000ULL)) {
-        return; // cap at ~40 FPS
+
+    // Refresh battery % over I2C only once every 15 seconds
+    if (s_last_batt_us == 0 || (now - s_last_batt_us >= 15000000ULL)) {
+        s_cached_batt = M5.Power.getBatteryLevel();
+        s_last_batt_us = now;
     }
 
     s_last_draw_us = now;
     s_last_buttons = in.buttons;
-    s_last_sticks[0] = in.lx; s_last_sticks[1] = in.ly;
-    s_last_sticks[2] = in.rx; s_last_sticks[3] = in.ry;
+    s_last_sticks[0] = qlx; s_last_sticks[1] = qly;
+    s_last_sticks[2] = qrx; s_last_sticks[3] = qry;
     s_last_leds = hs.player_leds;
     s_last_usb = usb_ok;
     s_last_web = web_ok;
@@ -157,8 +169,8 @@ void ds3_ui_render(bool force)
         s_canvas.setTextDatum(TL_DATUM);
     }
 
-    // Battery %
-    int batt = M5.Power.getBatteryLevel();
+    // Battery % (cached every 15s)
+    int batt = s_cached_batt;
     char bstr[8];
     snprintf(bstr, sizeof(bstr), "%d%%", batt);
     s_canvas.setTextColor(batt > 30 ? TFT_GREEN : TFT_YELLOW);
