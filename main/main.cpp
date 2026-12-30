@@ -23,7 +23,10 @@ extern "C" void app_main(void)
 
     auto cfg = M5.config();
     M5.begin(cfg);
-    M5.Display.setRotation(1); // Landscape 240x135
+    // Newer M5GFX boots Cardputer-ADV in landscape (rotation 0); older M5GFX needed rotation 1
+    if (M5.Display.width() < M5.Display.height()) {
+        M5.Display.setRotation(1);
+    }
     M5.Display.setBrightness(120);
     M5.Display.fillScreen(TFT_BLACK);
 
