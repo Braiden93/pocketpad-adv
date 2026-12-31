@@ -12,7 +12,7 @@ Implemented in `main/ds3_usb.c`:
   - Uses `buffer[-1] = arr[0]` inside `tud_hid_get_report_cb()` to match genuine Sixaxis wire byte 0 where TinyUSB otherwise force-prepends `report_id`.
   - `SET_REPORT (Feature)`: `0xEF` (stores echo byte), `0xF5` (learns host MAC), `0xF4` (operational enable).
   - `SET_REPORT (Output 0x01)` & `EP 0x02 OUT`: decodes right/left rumble motors and Player LEDs (`p[9]`: `0x02`=P1, `0x04`=P2, `0x08`=P3, `0x10`=P4).
-- **49-Byte Input Report (`Report ID 0x01`):** 17 digital buttons (incl. PS button), 4 analog stick axes (`0x00`..`0xFF`, center `0x80`), 12 analog pressure bytes (`Up..Square`), wired/full-battery status (`0x02/0x05/0x10`), and neutral Sixaxis IMU (`511` LE).
+- **49-Byte Input Report (`Report ID 0x01`):** 17 digital buttons (incl. PS button), 4 analog stick axes (`0x00`..`0xFF`, center `0x80`), 12 analog pressure bytes (`Up..Square`), wired/full-battery status (`0x02/0x05/0x10`), and live 10-bit **big-endian** Sixaxis IMU (`Accel X/Y/Z` at `113/g` + `Gyro Yaw` at `~1.37/dps`, neutral `512 = 0x0200`).
 
 ---
 
@@ -48,7 +48,7 @@ Implemented in `main/x360_usb.c` with `components/libxsm3`:
 
 Runs over `TCP_NODELAY = 1` for ~1–2 ms LAN latency at up to 250 Hz:
 
-### Client → Device: Controller State (10 bytes)
+### Client → Device: Controller State (10 or 18 bytes)
 
 | Byte | Field | Description |
 |---|---|---|
@@ -56,8 +56,9 @@ Runs over `TCP_NODELAY = 1` for ~1–2 ms LAN latency at up to 250 Hz:
 | `1` | `btn0` | `Select/Back`, `L3/LS`, `R3/RS`, `Start`, `Up`, `Right`, `Down`, `Left` |
 | `2` | `btn1` | `L2/LT`, `R2/RT`, `L1/LB`, `R1/RB`, `Tri/Y`, `Cir/B`, `Cross/A`, `Sqr/X` |
 | `3` | `btn2` | Bit 0 = `PS / Xbox Guide` button |
-| `4..7` | `lx, ly, rx, ry` | Stick axes (`0..255`, center `128`) |
+| `4..7` | `lx, ly, rx, ry` | Stick axes (`0..255`, center `128`, 8% radial deadzone + DS3 outer scaling) |
 | `8..9` | `l2, r2` | Analog triggers (`0..255`) |
+| `10..17` | `ax, ay, az, gz` | *(Optional)* Sixaxis 10-bit IMU (`uint16_t` LE, `0..1023`, neutral `512`; packed big-endian into DS3 report bytes `41..48`) |
 
 ### Client → Device: Status Ping (1 byte)
 

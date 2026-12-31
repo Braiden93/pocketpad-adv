@@ -31,6 +31,8 @@ extern "C" {
 // Byte 4 (payload[3]) — shifted by 16 in buttons bitfield
 #define DS3_BTN_PS        (1u << 16)
 
+#define DS3_IMU_NEUTRAL   512u
+
 typedef struct {
     uint32_t buttons;      // DS3_BTN_* bitmask (all 17 buttons)
     uint8_t  lx;           // 0x00=left, 0x80=center, 0xFF=right
@@ -39,6 +41,10 @@ typedef struct {
     uint8_t  ry;           // 0x00=up,   0x80=center, 0xFF=down
     uint8_t  l2_analog;    // 0x00..0xFF (analog trigger pressure)
     uint8_t  r2_analog;    // 0x00..0xFF (analog trigger pressure)
+    uint16_t accel_x;      // 10-bit Sixaxis Accel X (0..1023, neutral=512, 113/g)
+    uint16_t accel_y;      // 10-bit Sixaxis Accel Y (0..1023, neutral=512, 113/g)
+    uint16_t accel_z;      // 10-bit Sixaxis Accel Z (0..1023, neutral=512, 113/g)
+    uint16_t gyro_z;       // 10-bit Sixaxis Gyro Yaw (0..1023, neutral=512, ~1.37/dps)
 } ds3_input_state_t;
 
 typedef struct {

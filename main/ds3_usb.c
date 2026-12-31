@@ -141,9 +141,11 @@ static const uint8_t s_report_f7[64] = {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static ds3_input_state_t s_local_input = {
     .buttons = 0, .lx = 0x80, .ly = 0x80, .rx = 0x80, .ry = 0x80, .l2_analog = 0, .r2_analog = 0,
+    .accel_x = DS3_IMU_NEUTRAL, .accel_y = DS3_IMU_NEUTRAL, .accel_z = DS3_IMU_NEUTRAL, .gyro_z = DS3_IMU_NEUTRAL,
 };
 static ds3_input_state_t s_web_input = {
     .buttons = 0, .lx = 0x80, .ly = 0x80, .rx = 0x80, .ry = 0x80, .l2_analog = 0, .r2_analog = 0,
+    .accel_x = DS3_IMU_NEUTRAL, .accel_y = DS3_IMU_NEUTRAL, .accel_z = DS3_IMU_NEUTRAL, .gyro_z = DS3_IMU_NEUTRAL,
 };
 static uint64_t s_web_last_us = 0;
 #define WEB_INPUT_TIMEOUT_US 500000ULL
@@ -360,11 +362,16 @@ static void build_ds3_payload(const ds3_input_state_t *in, uint8_t out[48])
     out[29] = 0x05; // Full battery
     out[30] = 0x10; // Wired + rumble capable
 
-    // Neutral Sixaxis IMU (10-bit little-endian, center = 511 = 0x01FF)
-    out[40] = 0xFF; out[41] = 0x01; // Accel X
-    out[42] = 0xFF; out[43] = 0x01; // Accel Z
-    out[44] = 0xFF; out[45] = 0x01; // Accel Y
-    out[46] = 0xFF; out[47] = 0x01; // Gyro Z
+    // Sixaxis IMU (10-bit BIG-ENDIAN, 0..1023, neutral = 512 = 0x0200)
+    // Wire offsets 41-48 (payload[40..47]): AccelX, AccelY, AccelZ, GyroZ (yaw)
+    uint16_t ax = in->accel_x & 0x03FFu;
+    uint16_t ay = in->accel_y & 0x03FFu;
+    uint16_t az = in->accel_z & 0x03FFu;
+    uint16_t gz = in->gyro_z  & 0x03FFu;
+    out[40] = (uint8_t)(ax >> 8); out[41] = (uint8_t)(ax & 0xFF); // Accel X
+    out[42] = (uint8_t)(ay >> 8); out[43] = (uint8_t)(ay & 0xFF); // Accel Y
+    out[44] = (uint8_t)(az >> 8); out[45] = (uint8_t)(az & 0xFF); // Accel Z
+    out[46] = (uint8_t)(gz >> 8); out[47] = (uint8_t)(gz & 0xFF); // Gyro Z (yaw)
 }
 
 static void compute_effective_locked(ds3_input_state_t *out)
@@ -382,6 +389,10 @@ static void compute_effective_locked(ds3_input_state_t *out)
     out->ry        = (s_local_input.ry != 0x80) ? s_local_input.ry : s_web_input.ry;
     out->l2_analog = (s_local_input.l2_analog > s_web_input.l2_analog) ? s_local_input.l2_analog : s_web_input.l2_analog;
     out->r2_analog = (s_local_input.r2_analog > s_web_input.r2_analog) ? s_local_input.r2_analog : s_web_input.r2_analog;
+    out->accel_x   = s_web_input.accel_x;
+    out->accel_y   = s_web_input.accel_y;
+    out->accel_z   = s_web_input.accel_z;
+    out->gyro_z    = s_web_input.gyro_z;
 }
 
 static void ds3_usb_tx_task(void *arg)
@@ -542,6 +553,7 @@ void ds3_usb_clear_web_input(void)
     portENTER_CRITICAL(&s_lock);
     memset(&s_web_input, 0, sizeof(s_web_input));
     s_web_input.lx = s_web_input.ly = s_web_input.rx = s_web_input.ry = 0x80;
+    s_web_input.accel_x = s_web_input.accel_y = s_web_input.accel_z = s_web_input.gyro_z = DS3_IMU_NEUTRAL;
     s_web_last_us = 0;
     portEXIT_CRITICAL(&s_lock);
     if (s_tx_task) {

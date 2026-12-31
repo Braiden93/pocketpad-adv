@@ -29,9 +29,9 @@ PocketPad-ADV uses a **Setup AP → Pure STA** flow so your phone or PC stays on
 | `/api/connect` | `POST` | Accepts `{"ssid":"...","pass":"..."}`, saves to NVS, and switches to STA |
 | `/ws` | `GET` (WS) | `TCP_NODELAY` binary WebSocket endpoint for 250 Hz controller input & RTT/status |
 
-## Browser Gamepad API Mapping
+## Browser Gamepad API Mapping & Sixaxis Gyro
 
-The Web UI polls `navigator.getGamepads()` at 250 Hz (decoupled from `requestAnimationFrame` DOM updates and protected by `ws.bufferedAmount <= 32` backpressure that never drops button edges):
+The Web UI polls `navigator.getGamepads()` at 250 Hz (decoupled from `requestAnimationFrame` DOM updates) with an **8% radial deadzone + circular-to-DS3-square outer scaling** and `ws.bufferedAmount <= 256` backpressure (`<= 512` for button edges and stick flicks):
 
 | W3C Standard Index | PS3 DualShock 3 | Xbox 360 |
 |---|---|---|
@@ -42,7 +42,13 @@ The Web UI polls `navigator.getGamepads()` at 250 Hz (decoupled from `requestAni
 | `buttons[10]` / `[11]` | L3 / R3 | LS / RS |
 | `buttons[12..15]` | D-Pad Up / Down / Left / Right | D-Pad |
 | `buttons[16]` | PS Button | Xbox Guide Button |
-| `axes[0..3]` | Left Stick X/Y, Right Stick X/Y *(4% deadzone)* | Left / Right Sticks |
+| `axes[0..3]` | Left / Right Sticks *(8% radial deadzone + DS3 outer scaling)* | Left / Right Sticks |
+
+### Enabling Sixaxis Motion / Gyro (DualSense / DualShock 4)
+
+Because the standard W3C Gamepad API does not expose IMU sensors, click **`Enable Gyro (DS5/DS4)`** in the Web UI to stream raw accelerometer + yaw gyroscope data via **WebHID** (supports DualSense `054C:0CE6`, DualSense Edge `054C:0DF2`, and DualShock 4 `054C:05C4`/`09CC` over both USB and Bluetooth; falls back to `DeviceMotionEvent` on mobile):
+
+- Chromium browsers restrict WebHID on plain `http://` LAN IPs. To allow it once on desktop Chrome/Brave/Edge, open `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add `http://<cardputer-ip>`, enable the flag, and relaunch.
 
 ## Troubleshooting
 

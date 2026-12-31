@@ -25,7 +25,10 @@ static volatile bool s_irq_flag = false;
 static bool s_key_down[4][14] = {{false}};
 static ds3_wasd_mode_t s_wasd_mode = WASD_MODE_DPAD;
 static bool s_help_open = false;
-static ds3_input_state_t s_cur_state = {0, 0x80, 0x80, 0x80, 0x80, 0, 0};
+static ds3_input_state_t s_cur_state = {
+    0, 0x80, 0x80, 0x80, 0x80, 0, 0,
+    DS3_IMU_NEUTRAL, DS3_IMU_NEUTRAL, DS3_IMU_NEUTRAL, DS3_IMU_NEUTRAL
+};
 
 static void IRAM_ATTR kbd_isr_handler(void *arg)
 {
@@ -139,6 +142,10 @@ void ds3_input_update(void)
         .ry = 0x80,
         .l2_analog = 0,
         .r2_analog = 0,
+        .accel_x = DS3_IMU_NEUTRAL,
+        .accel_y = DS3_IMU_NEUTRAL,
+        .accel_z = DS3_IMU_NEUTRAL,
+        .gyro_z  = DS3_IMU_NEUTRAL,
     };
 
     bool fn_held = k(2, 0);
