@@ -95,11 +95,13 @@ Physical keys stay active alongside WebSocket input:
 
 ---
 
-## Documentation
+## Documentation & Companion Clients
 
 - [Architecture Overview](docs/ARCHITECTURE.md) — Dual-core task layout, mode switching, input merging, and flash partitions.
-- [USB & WebSocket Protocol](docs/PROTOCOL.md) — PS3 DualShock 3 HID, Xbox 360 XInput + XSM3 retail authentication, and 10-byte WebSocket binary format.
+- [USB & WebSocket Protocol](docs/PROTOCOL.md) — PS3 DualShock 3 HID, Xbox 360 XInput + XSM3 retail authentication, and 18-byte WebSocket binary format.
 - [Wi-Fi Provisioning & Web UI](docs/WIFI_AND_WEB_UI.md) — WPA3-SAE 2.4 GHz setup flow, HTTP/WS endpoints, and W3C Gamepad API mapping.
+- [Android Companion App (Kotlin)](clients/android/README.md) — Native Android APK (`ws://`, no HTTPS) with **DualSense / DS4 native controller gyro** (`InputDevice.getSensorManager()` on Android 12+), phone IMU fallback, rumble, and on-screen PS/Guide button.
+- [Python Companion Bridge (Linux)](clients/python/README.md) — Zero-dependency Linux `evdev` + kernel `hid-playstation` Motion Sensors bridge with full DualSense/DS4 Sixaxis gyro and rumble.
 
 ## Credits & Licensing
 
