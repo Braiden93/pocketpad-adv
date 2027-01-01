@@ -19,12 +19,16 @@
 #include <stdlib.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_http_server.h"
 #include "lwip/sockets.h"
 
 static const char *TAG = "ds3_web";
 static httpd_handle_t s_server = NULL;
 static volatile int s_ws_clients = 0;
+static volatile int s_ws_fd = -1;
+static volatile bool s_push_queued = false;
+static uint64_t s_last_push_us = 0;
 
 // ---- Wi-Fi Setup Portal HTML ----
 static const char s_setup_html[] =
@@ -171,13 +175,13 @@ static const char s_pad_html[] =
 "   if(pingSent>0){const rtt=Math.round(performance.now()-pingSent);elWs.textContent='WS: '+rtt+' ms';pingSent=0;}"
 "   const u=(d[1]&1)!==0;elUsb.textContent=u?'PS3 USB: OK':'PS3 USB: NO';elUsb.className='pill '+(u?'ok':'bad');"
 "   for(let i=0;i<4;i++) document.getElementById('p'+(i+1)).classList.toggle('on',(d[2]&(1<<i))!==0);"
-"   if(d[3]>0) tryRumble(d[3]/255);"
+"   tryRumble(d[3]/255,(d.length>=5?d[4]:0)/255);"
 "  }"
 " };"
 "}"
-"function tryRumble(mag){"
+"function tryRumble(strong,weak){"
 " const gps=navigator.getGamepads?navigator.getGamepads():[];"
-" for(const g of gps){if(g&&g.vibrationActuator&&g.vibrationActuator.playEffect){g.vibrationActuator.playEffect('dual-rumble',{duration:120,strongMagnitude:mag,weakMagnitude:mag*0.5}).catch(()=>{});break;}}"
+" for(const g of gps){if(g&&g.vibrationActuator){if(strong<=0&&weak<=0){if(g.vibrationActuator.reset)g.vibrationActuator.reset().catch(()=>{});}else if(g.vibrationActuator.playEffect){g.vibrationActuator.playEffect('dual-rumble',{duration:200,strongMagnitude:strong,weakMagnitude:weak}).catch(()=>{});}break;}}"
 "}"
 "document.querySelectorAll('.btn[data-b]').forEach(el=>{"
 " const bit=1<<parseInt(el.dataset.b,10);"
@@ -358,14 +362,15 @@ static esp_err_t handle_status(httpd_req_t *req)
     ds3_wifi_get_status(&ns);
     ds3_usb_get_host_status(&hs);
 
-    char out[280];
+    char out[320];
     int n = snprintf(out, sizeof(out),
-                     "{\"state\":%d,\"mode\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"usb\":%s,\"leds\":%u,\"rumble\":%u}",
+                     "{\"state\":%d,\"mode\":\"%s\",\"ip\":\"%s\",\"ssid\":\"%s\",\"usb\":%s,\"leds\":%u,\"rumble\":%u,\"rumble_small\":%u,\"batt\":%u,\"charging\":%s}",
                      (int)ns.state,
                      ds3_usb_get_mode() == DS3_USB_MODE_XBOX360 ? "x360" : "ps3",
                      ns.ip, ns.ssid,
                      (hs.usb_mounted && !hs.usb_suspended) ? "true" : "false",
-                     hs.player_leds, hs.rumble_large);
+                     hs.player_leds, hs.rumble_large, hs.rumble_small,
+                     hs.battery_pct, hs.battery_charging ? "true" : "false");
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, out, n);
 }
@@ -448,9 +453,10 @@ static esp_err_t handle_ws(httpd_req_t *req)
         if (fd >= 0) {
             int nodelay = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+            s_ws_fd = fd;
         }
         s_ws_clients++;
-        ESP_LOGI(TAG, "WS client connected (count=%d, TCP_NODELAY=1)", s_ws_clients);
+        ESP_LOGI(TAG, "WS client connected (fd=%d, count=%d, TCP_NODELAY=1)", fd, s_ws_clients);
         return ESP_OK;
     }
 
@@ -461,6 +467,7 @@ static esp_err_t handle_ws(httpd_req_t *req)
     }
     if (pkt.type == HTTPD_WS_TYPE_CLOSE) {
         if (s_ws_clients > 0) s_ws_clients--;
+        if (httpd_req_to_sockfd(req) == s_ws_fd) s_ws_fd = -1;
         ds3_usb_clear_web_input();
         return ESP_OK;
     }
@@ -499,11 +506,12 @@ static esp_err_t handle_ws(httpd_req_t *req)
     } else if (pkt.len >= 1 && buf[0] == 0x50) {
         ds3_host_status_t hs;
         ds3_usb_get_host_status(&hs);
-        uint8_t resp[4] = {
+        uint8_t resp[5] = {
             0x44,
             (uint8_t)((hs.usb_mounted && !hs.usb_suspended) ? 1 : 0),
             hs.player_leds,
             hs.rumble_large,
+            hs.rumble_small,
         };
         httpd_ws_frame_t out = {
             .type = HTTPD_WS_TYPE_BINARY,
@@ -565,4 +573,50 @@ void ds3_web_init(void)
 int ds3_web_client_count(void)
 {
     return s_ws_clients;
+}
+
+static void ws_push_status_work(void *arg)
+{
+    (void)arg;
+    s_push_queued = false;
+    int fd = s_ws_fd;
+    if (!s_server || fd < 0) {
+        return;
+    }
+    ds3_host_status_t hs;
+    ds3_usb_get_host_status(&hs);
+    uint8_t resp[5] = {
+        0x44,
+        (uint8_t)((hs.usb_mounted && !hs.usb_suspended) ? 1 : 0),
+        hs.player_leds,
+        hs.rumble_large,
+        hs.rumble_small,
+    };
+    httpd_ws_frame_t out = {
+        .type = HTTPD_WS_TYPE_BINARY,
+        .payload = resp,
+        .len = sizeof(resp),
+    };
+    if (httpd_ws_send_frame_async(s_server, fd, &out) != ESP_OK) {
+        s_ws_fd = -1;
+    }
+}
+
+void ds3_web_notify_status(void)
+{
+    if (!s_server || s_ws_fd < 0 || s_push_queued) {
+        return;
+    }
+    uint64_t now = (uint64_t)esp_timer_get_time();
+    ds3_host_status_t hs;
+    ds3_usb_get_host_status(&hs);
+    bool is_stop = (hs.rumble_large == 0 && hs.rumble_small == 0);
+    if (!is_stop && (now - s_last_push_us) < 33000ULL) {
+        return;
+    }
+    s_last_push_us = now;
+    s_push_queued = true;
+    if (httpd_queue_work(s_server, ws_push_status_work, NULL) != ESP_OK) {
+        s_push_queued = false;
+    }
 }

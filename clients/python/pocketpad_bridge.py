@@ -312,10 +312,11 @@ class ControllerState:
                 elif code == ecodes.ABS_RY and info.resolution > 0:
                     self.gyro_res_y = float(info.resolution)
 
-        # Rumble support via FF_RUMBLE
+        # Rumble support via FF_RUMBLE (independent strong + weak motors)
         self.ff_id = -1
         self.has_rumble = ecodes.FF_RUMBLE in gp.capabilities().get(ecodes.EV_FF, [])
-        self._last_rumble = 0
+        self._last_rumble = (0, 0)
+        self._last_rumble_ts = 0.0
 
         self.btn_map = {
             ecodes.BTN_SELECT: BTN_SELECT,
@@ -428,22 +429,28 @@ class ControllerState:
             )
             return pkt, lx, ly, rx, ry
 
-    def set_rumble(self, large_0_255: int) -> None:
-        if not self.has_rumble or large_0_255 == self._last_rumble:
+    def set_rumble(self, large_0_255: int, small_0_255: int = 0) -> None:
+        if not self.has_rumble:
             return
-        self._last_rumble = large_0_255
+        now = time.monotonic()
+        pair = (large_0_255, small_0_255)
+        if pair == self._last_rumble:
+            if pair == (0, 0) or (now - self._last_rumble_ts) < 0.8:
+                return
+        self._last_rumble = pair
+        self._last_rumble_ts = now
         try:
-            if large_0_255 == 0:
+            if large_0_255 == 0 and small_0_255 == 0:
                 if self.ff_id >= 0:
                     self.gp.write(ecodes.EV_FF, self.ff_id, 0)
                 return
             strong = int(large_0_255 * 65535 / 255)
-            weak = strong // 2
+            weak = int(small_0_255 * 65535 / 255)
             rumble = ff.Rumble(strong_magnitude=strong, weak_magnitude=weak)
             eff = ff.Effect(
                 ecodes.FF_RUMBLE, self.ff_id, 0,
                 ff.Trigger(0, 0),
-                ff.Replay(250, 0),
+                ff.Replay(1500, 0),
                 ff.EffectType(ff_rumble_effect=rumble),
             )
             self.ff_id = self.gp.upload_effect(eff)
@@ -578,7 +585,13 @@ def main() -> int:
                             ping_sent = 0.0
                         usb_ok = (frame[1] & 1) != 0
                         leds = frame[2]
-                        state.set_rumble(frame[3])
+                        r_large = frame[3]
+                        r_small = frame[4] if len(frame) >= 5 else 0
+                        state.set_rumble(r_large, r_small)
+
+                # Keep sustained rumble refreshed while active
+                if state._last_rumble != (0, 0):
+                    state.set_rumble(state._last_rumble[0], state._last_rumble[1])
 
                 if (now - hz_time) >= 1.0:
                     p_str = "".join(f"P{i+1}" for i in range(4) if leds & (1 << i)) or "--"
@@ -593,12 +606,14 @@ def main() -> int:
 
                 time.sleep(period)
         except (OSError, ConnectionError) as exc:
+            state.set_rumble(0, 0)
             ws.close()
             if not stop_ev.is_set():
                 sys.stdout.write(f"\rDisconnected ({exc}); retrying in 1s...                    ")
                 sys.stdout.flush()
                 time.sleep(1.0)
 
+    state.set_rumble(0, 0)
     ws.close()
     print("\nStopped.")
     return 0

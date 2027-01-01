@@ -6,4 +6,3 @@ local.properties
 *.aab
 *.iml
 .idea/
-.kotlin/

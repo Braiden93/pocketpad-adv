@@ -51,12 +51,14 @@ typedef struct {
 typedef struct {
     bool     usb_mounted;
     bool     usb_suspended;
-    bool     host_enabled;   // Set when host sends GET 0xF2 or SET 0xF4
-    uint8_t  player_leds;    // Bits 0..3 = P1..P4 (decoded from Output 0x01)
-    uint8_t  rumble_small;   // Right motor (0..255)
-    uint8_t  rumble_large;   // Left motor (0..255)
-    uint32_t tx_reports;     // Sent HID reports counter
-    uint32_t rx_outputs;     // Received host output/feature reports counter
+    bool     host_enabled;     // Set when host sends GET 0xF2 or SET 0xF4
+    uint8_t  player_leds;      // Bits 0..3 = P1..P4 (decoded from Output 0x01)
+    uint8_t  rumble_small;     // Right / weak motor (0..255)
+    uint8_t  rumble_large;     // Left / strong motor (0..255)
+    uint8_t  battery_pct;      // Cardputer-ADV battery percentage (0..100)
+    bool     battery_charging; // Cardputer-ADV charging state
+    uint32_t tx_reports;       // Sent HID reports counter
+    uint32_t rx_outputs;       // Received host output/feature reports counter
 } ds3_host_status_t;
 
 typedef enum {

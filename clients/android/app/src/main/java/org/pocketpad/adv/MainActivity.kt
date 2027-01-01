@@ -82,7 +82,11 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
     @Volatile private var lastRy = 128
     @Volatile private var lastL2 = 0
     @Volatile private var lastR2 = 0
-    private var lastRumbleSent = 0
+    @Volatile private var curRumbleLarge = 0
+    @Volatile private var curRumbleSmall = 0
+    private var lastRumbleLargeSent = 0
+    private var lastRumbleSmallSent = 0
+    private var lastRumbleRefreshMs = 0L
 
     // UI references
     private lateinit var ipInput: EditText
@@ -119,6 +123,9 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                 connected = false
                 usbOk = false
                 playerLeds = 0
+                curRumbleLarge = 0
+                curRumbleSmall = 0
+                applyRumble(0, 0)
                 uiHandler.post {
                     pillWs.text = "WS: $reason"
                     stylePill(pillWs, ok = false)
@@ -127,7 +134,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                     updateLedsUi(0)
                 }
             },
-            onStatusFrame = { usb, leds, rumble ->
+            onStatusFrame = { usb, leds, rumbleLarge, rumbleSmall ->
                 val ps = pingSentMs
                 if (ps > 0L) {
                     rttMs = SystemClock.elapsedRealtime() - ps
@@ -135,7 +142,9 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                 }
                 usbOk = usb
                 playerLeds = leds
-                applyRumble(rumble)
+                curRumbleLarge = rumbleLarge
+                curRumbleSmall = rumbleSmall
+                applyRumble(rumbleLarge, rumbleSmall)
             }
         )
 
@@ -157,11 +166,17 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
         super.onPause()
         inputManager.unregisterInputDeviceListener(this)
         unregisterSensors()
+        curRumbleLarge = 0
+        curRumbleSmall = 0
+        applyRumble(0, 0)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         stopLoops()
+        curRumbleLarge = 0
+        curRumbleSmall = 0
+        applyRumble(0, 0)
         wsClient.stop()
         bgExec.shutdownNow()
     }
@@ -586,17 +601,36 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    private fun applyRumble(large: Int) {
-        if (large == lastRumbleSent) return
-        lastRumbleSent = large
+    @Synchronized
+    private fun applyRumble(large: Int, small: Int, forceRefresh: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!forceRefresh && large == lastRumbleLargeSent && small == lastRumbleSmallSent) {
+            if ((large == 0 && small == 0) || (now - lastRumbleRefreshMs) < 250L) return
+        }
+        lastRumbleLargeSent = large
+        lastRumbleSmallSent = small
+        lastRumbleRefreshMs = now
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val pad = activeGamepad ?: return
         try {
             val vm = pad.vibratorManager
-            if (large <= 0) {
+            if (large <= 0 && small <= 0) {
                 vm.cancel()
+                return
+            }
+            val ids = vm.vibratorIds
+            if (ids.size >= 2) {
+                val builder = CombinedVibration.startParallel()
+                if (large > 0) {
+                    builder.addVibrator(ids[0], VibrationEffect.createOneShot(400L, large.coerceIn(1, 255)))
+                }
+                if (small > 0) {
+                    builder.addVibrator(ids[1], VibrationEffect.createOneShot(400L, small.coerceIn(1, 255)))
+                }
+                vm.vibrate(builder.combine())
             } else {
-                val effect = VibrationEffect.createOneShot(140L, large.coerceIn(1, 255))
+                val amp = maxOf(large, small).coerceIn(1, 255)
+                val effect = VibrationEffect.createOneShot(400L, amp)
                 vm.vibrate(CombinedVibration.createParallel(effect))
             }
         } catch (_: Exception) {
@@ -738,6 +772,9 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                             pingSentMs = now
                             lastPingMs = now
                             wsClient.sendBinary(byteArrayOf(0x50))
+                        }
+                        if (curRumbleLarge > 0 || curRumbleSmall > 0) {
+                            applyRumble(curRumbleLarge, curRumbleSmall)
                         }
                     }
 

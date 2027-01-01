@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WsClient(
     private val onConnected: () -> Unit,
     private val onDisconnected: (String) -> Unit,
-    private val onStatusFrame: (usbOk: Boolean, leds: Int, rumble: Int) -> Unit
+    private val onStatusFrame: (usbOk: Boolean, leds: Int, rumbleLarge: Int, rumbleSmall: Int) -> Unit
 ) {
     private val rng = SecureRandom()
     private val writeLock = Any()
@@ -168,8 +168,9 @@ class WsClient(
                     if (payload.size >= 4 && payload[0].toInt() == 0x44) {
                         val usbOk = (payload[1].toInt() and 1) != 0
                         val leds = payload[2].toInt() and 0x0F
-                        val rumble = payload[3].toInt() and 0xFF
-                        onStatusFrame(usbOk, leds, rumble)
+                        val rumbleLarge = payload[3].toInt() and 0xFF
+                        val rumbleSmall = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+                        onStatusFrame(usbOk, leds, rumbleLarge, rumbleSmall)
                     }
                 }
             }

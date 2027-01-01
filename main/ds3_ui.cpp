@@ -116,9 +116,11 @@ void ds3_ui_render(bool force)
         return;
     }
 
-    // Refresh battery % over I2C only once every 15 seconds
+    // Refresh battery % and charging state over I2C only once every 15 seconds
     if (s_last_batt_us == 0 || (now - s_last_batt_us >= 15000000ULL)) {
         s_cached_batt = M5.Power.getBatteryLevel();
+        bool charging = (M5.Power.isCharging() == m5::Power_Class::is_charging_t::is_charging);
+        ds3_usb_set_battery(s_cached_batt, charging);
         s_last_batt_us = now;
     }
 

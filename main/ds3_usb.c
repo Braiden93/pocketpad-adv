@@ -14,6 +14,7 @@
  */
 
 #include "ds3_usb.h"
+#include "ds3_web.h"
 #include "x360_usb.h"
 
 #include <string.h>
@@ -163,7 +164,9 @@ static ds3_input_state_t s_web_input = {
 };
 static uint64_t s_web_last_us = 0;
 #define WEB_INPUT_TIMEOUT_US 500000ULL
-static ds3_host_status_t s_status = {0};
+static ds3_host_status_t s_status = { .battery_pct = 100, .battery_charging = false };
+static uint64_t s_rumble_small_until_us = 0;
+static uint64_t s_rumble_large_until_us = 0;
 static TaskHandle_t s_tx_task = NULL;
 static ds3_usb_mode_t s_usb_mode = DS3_USB_MODE_PS3;
 
@@ -301,11 +304,27 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
         return;
     }
 
+    uint64_t now_us = (uint64_t)esp_timer_get_time();
     portENTER_CRITICAL(&s_lock);
     s_status.rx_outputs++;
     if (pn >= 5) {
-        s_status.rumble_small = p[2] ? 255 : 0;
-        s_status.rumble_large = p[4];
+        // DS3 Output Report 0x01: p[1]=right_dur, p[2]=right_on, p[3]=left_dur, p[4]=left_force
+        uint8_t r_dur = p[1], r_pwr = p[2];
+        uint8_t l_dur = p[3], l_pwr = p[4];
+        if (r_dur == 0 || r_pwr == 0) {
+            s_status.rumble_small = 0;
+            s_rumble_small_until_us = 0;
+        } else {
+            s_status.rumble_small = 255;
+            s_rumble_small_until_us = (r_dur == 0xFF) ? UINT64_MAX : (now_us + (uint64_t)r_dur * 20000ULL);
+        }
+        if (l_dur == 0 || l_pwr == 0) {
+            s_status.rumble_large = 0;
+            s_rumble_large_until_us = 0;
+        } else {
+            s_status.rumble_large = l_pwr;
+            s_rumble_large_until_us = (l_dur == 0xFF) ? UINT64_MAX : (now_us + (uint64_t)l_dur * 20000ULL);
+        }
     }
     if (pn >= 10) {
         // DS3 LED bitmask at p[9]: 0x02=P1, 0x04=P2, 0x08=P3, 0x10=P4
@@ -330,6 +349,10 @@ void tud_umount_cb(void)
     s_status.usb_suspended = false;
     s_status.host_enabled = false;
     s_status.player_leds = 0;
+    s_status.rumble_small = 0;
+    s_status.rumble_large = 0;
+    s_rumble_small_until_us = 0;
+    s_rumble_large_until_us = 0;
     portEXIT_CRITICAL(&s_lock);
     ESP_LOGI(TAG, "USB unmounted");
 }
@@ -339,6 +362,10 @@ void tud_suspend_cb(bool remote_wakeup_en)
     (void)remote_wakeup_en;
     portENTER_CRITICAL(&s_lock);
     s_status.usb_suspended = true;
+    s_status.rumble_small = 0;
+    s_status.rumble_large = 0;
+    s_rumble_small_until_us = 0;
+    s_rumble_large_until_us = 0;
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -380,10 +407,33 @@ static void build_ds3_payload(const ds3_input_state_t *in, uint8_t out[48])
     out[23] = (b & DS3_BTN_CROSS)    ? 0xFF : 0x00;
     out[24] = (b & DS3_BTN_SQUARE)   ? 0xFF : 0x00;
 
-    // Wired DS3 power/link state
-    out[28] = 0x02; // Plugged in
-    out[29] = 0x05; // Full battery
-    out[30] = 0x10; // Wired + rumble capable
+    // Genuine wired DS3 power, live Cardputer battery, and rumble/link state
+    uint8_t batt_pct;
+    bool batt_chg;
+    bool rumb_on;
+    portENTER_CRITICAL(&s_lock);
+    batt_pct = s_status.battery_pct;
+    batt_chg = s_status.battery_charging;
+    rumb_on  = (s_status.rumble_large > 0 || s_status.rumble_small > 0);
+    portEXIT_CRITICAL(&s_lock);
+
+    out[28] = 0x02; // USB cable plugged in
+    if (batt_chg && batt_pct < 98) {
+        out[29] = 0xEE; // Charging over USB (PS3 XMB shows charging animation)
+    } else if (batt_pct >= 98) {
+        out[29] = 0xEF; // Fully charged on USB
+    } else if (batt_pct <= 10) {
+        out[29] = 0x01; // Critical / dying
+    } else if (batt_pct <= 30) {
+        out[29] = 0x02; // Low (1 bar)
+    } else if (batt_pct <= 60) {
+        out[29] = 0x03; // Medium (2 bars)
+    } else if (batt_pct <= 85) {
+        out[29] = 0x04; // High (3 bars)
+    } else {
+        out[29] = 0x05; // Full (3 bars)
+    }
+    out[30] = rumb_on ? 0x12 : 0x10; // Wired USB + live rumble active flag
 
     // Sixaxis IMU (10-bit BIG-ENDIAN, 0..1023, neutral = 512 = 0x0200)
     // Wire offsets 41-48 (payload[40..47]): AccelX, AccelY, AccelZ, GyroZ (yaw)
@@ -422,10 +472,38 @@ static void ds3_usb_tx_task(void *arg)
 {
     (void)arg;
     uint8_t payload[48];
+    uint8_t last_pushed[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
 
     while (1) {
         // Wake immediately on new input, or send 250 Hz keepalive every 4 ms
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(4));
+
+        // Auto-expire timed DS3 rumble motors when duration elapses
+        uint64_t now_us = (uint64_t)esp_timer_get_time();
+        portENTER_CRITICAL(&s_lock);
+        if (s_status.rumble_small > 0 && s_rumble_small_until_us != UINT64_MAX && now_us >= s_rumble_small_until_us) {
+            s_status.rumble_small = 0;
+            s_rumble_small_until_us = 0;
+        }
+        if (s_status.rumble_large > 0 && s_rumble_large_until_us != UINT64_MAX && now_us >= s_rumble_large_until_us) {
+            s_status.rumble_large = 0;
+            s_rumble_large_until_us = 0;
+        }
+        portEXIT_CRITICAL(&s_lock);
+
+        // Push 0x44 status frame immediately to WS client when USB, LEDs, or rumble change
+        ds3_host_status_t cur_hs;
+        ds3_usb_get_host_status(&cur_hs);
+        uint8_t cur_sig[4] = {
+            (uint8_t)((cur_hs.usb_mounted && !cur_hs.usb_suspended) ? 1 : 0),
+            cur_hs.player_leds,
+            cur_hs.rumble_large,
+            cur_hs.rumble_small,
+        };
+        if (memcmp(cur_sig, last_pushed, sizeof(cur_sig)) != 0) {
+            memcpy(last_pushed, cur_sig, sizeof(cur_sig));
+            ds3_web_notify_status();
+        }
 
         if (!tud_mounted() || tud_suspended()) {
             continue;
@@ -616,6 +694,16 @@ void ds3_usb_get_host_status(ds3_host_status_t *out)
         out->rumble_large = x360_usb_get_rumble_large();
         out->host_enabled = x360_usb_is_authenticated();
     }
+}
+
+void ds3_usb_set_battery(int pct, bool charging)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    portENTER_CRITICAL(&s_lock);
+    s_status.battery_pct = (uint8_t)pct;
+    s_status.battery_charging = charging;
+    portEXIT_CRITICAL(&s_lock);
 }
 
 bool ds3_usb_is_connected(void)
