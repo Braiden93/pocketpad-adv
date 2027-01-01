@@ -272,11 +272,19 @@ def match_motion_device(gp: evdev.InputDevice, motions: list[evdev.InputDevice])
 
 
 class ControllerState:
-    def __init__(self, gp: evdev.InputDevice, motion: evdev.InputDevice | None, deadzone: float, square_scale: bool):
+    def __init__(
+        self,
+        gp: evdev.InputDevice,
+        motion: evdev.InputDevice | None,
+        deadzone: float,
+        square_scale: bool,
+        rumble_scale: float = 1.0,
+    ):
         self.gp = gp
         self.motion = motion
         self.deadzone = deadzone
         self.square_scale = square_scale
+        self.rumble_scale = max(0.0, min(1.0, rumble_scale))
         self.lock = threading.Lock()
 
         self.buttons = 0
@@ -430,7 +438,7 @@ class ControllerState:
             return pkt, lx, ly, rx, ry
 
     def set_rumble(self, large_0_255: int, small_0_255: int = 0) -> None:
-        if not self.has_rumble:
+        if not self.has_rumble or self.rumble_scale <= 0.0:
             return
         now = time.monotonic()
         pair = (large_0_255, small_0_255)
@@ -444,8 +452,8 @@ class ControllerState:
                 if self.ff_id >= 0:
                     self.gp.write(ecodes.EV_FF, self.ff_id, 0)
                 return
-            strong = int(large_0_255 * 65535 / 255)
-            weak = int(small_0_255 * 65535 / 255)
+            strong = min(65535, int(large_0_255 * 65535 * self.rumble_scale / 255))
+            weak = min(65535, int(small_0_255 * 65535 * self.rumble_scale / 255))
             rumble = ff.Rumble(strong_magnitude=strong, weak_magnitude=weak)
             eff = ff.Effect(
                 ecodes.FF_RUMBLE, self.ff_id, 0,
@@ -474,6 +482,8 @@ def main() -> int:
     ap.add_argument("--device", help="Explicit gamepad evdev path (e.g. /dev/input/event15)")
     ap.add_argument("--motion", help="Explicit motion sensor evdev path")
     ap.add_argument("--no-gyro", action="store_true", help="Disable Sixaxis IMU/gyro forwarding")
+    ap.add_argument("--no-rumble", action="store_true", help="Disable controller vibration/rumble feedback")
+    ap.add_argument("--rumble-scale", type=float, default=1.0, help="Rumble intensity scale 0.0..1.0 (default: 1.0)")
     ap.add_argument("--deadzone", type=float, default=0.08, help="Radial stick deadzone 0..0.4 (default: 0.08)")
     ap.add_argument("--no-square", action="store_true", help="Disable circular-to-DS3-square outer scaling")
     ap.add_argument("--rate", type=int, default=250, help="Max poll/send rate in Hz (default: 250)")
@@ -520,7 +530,8 @@ def main() -> int:
         print("Motion  : None (buttons + sticks only)")
     print(f"Target  : ws://{args.host}:{args.port}/ws @ {args.rate} Hz (deadzone={args.deadzone:.2f})")
 
-    state = ControllerState(gp, motion, args.deadzone, not args.no_square)
+    rumble_scale = 0.0 if args.no_rumble else args.rumble_scale
+    state = ControllerState(gp, motion, args.deadzone, not args.no_square, rumble_scale=rumble_scale)
     stop_ev = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop_ev.set())
     signal.signal(signal.SIGTERM, lambda *_: stop_ev.set())
@@ -578,6 +589,7 @@ def main() -> int:
                     ping_sent = now
                     last_ping = now
 
+                latest_rumble: tuple[int, int] | None = None
                 for frame in ws.poll_frames():
                     if len(frame) >= 4 and frame[0] == 0x44:
                         if ping_sent > 0:
@@ -587,10 +599,12 @@ def main() -> int:
                         leds = frame[2]
                         r_large = frame[3]
                         r_small = frame[4] if len(frame) >= 5 else 0
-                        state.set_rumble(r_large, r_small)
+                        latest_rumble = (r_large, r_small)
 
-                # Keep sustained rumble refreshed while active
-                if state._last_rumble != (0, 0):
+                if latest_rumble is not None:
+                    state.set_rumble(latest_rumble[0], latest_rumble[1])
+                elif state._last_rumble != (0, 0):
+                    # Keep sustained rumble refreshed while active
                     state.set_rumble(state._last_rumble[0], state._last_rumble[1])
 
                 if (now - hz_time) >= 1.0:

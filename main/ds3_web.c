@@ -181,7 +181,7 @@ static const char s_pad_html[] =
 "}"
 "function tryRumble(strong,weak){"
 " const gps=navigator.getGamepads?navigator.getGamepads():[];"
-" for(const g of gps){if(g&&g.vibrationActuator){if(strong<=0&&weak<=0){if(g.vibrationActuator.reset)g.vibrationActuator.reset().catch(()=>{});}else if(g.vibrationActuator.playEffect){g.vibrationActuator.playEffect('dual-rumble',{duration:200,strongMagnitude:strong,weakMagnitude:weak}).catch(()=>{});}break;}}"
+" for(const g of gps){if(g&&g.vibrationActuator){if(strong<=0&&weak<=0){if(g.vibrationActuator.reset)g.vibrationActuator.reset().catch(()=>{});}else if(g.vibrationActuator.playEffect){g.vibrationActuator.playEffect('dual-rumble',{duration:300,strongMagnitude:strong,weakMagnitude:weak}).catch(()=>{});}break;}}"
 "}"
 "document.querySelectorAll('.btn[data-b]').forEach(el=>{"
 " const bit=1<<parseInt(el.dataset.b,10);"
@@ -602,21 +602,26 @@ static void ws_push_status_work(void *arg)
     }
 }
 
-void ds3_web_notify_status(void)
+bool ds3_web_notify_status(void)
 {
-    if (!s_server || s_ws_fd < 0 || s_push_queued) {
-        return;
+    if (!s_server || s_ws_fd < 0) {
+        return true; // No WS client connected; nothing to retry
+    }
+    if (s_push_queued) {
+        return false; // Retry on next tick so latest state isn't lost
     }
     uint64_t now = (uint64_t)esp_timer_get_time();
     ds3_host_status_t hs;
     ds3_usb_get_host_status(&hs);
     bool is_stop = (hs.rumble_large == 0 && hs.rumble_small == 0);
-    if (!is_stop && (now - s_last_push_us) < 33000ULL) {
-        return;
+    if (!is_stop && (now - s_last_push_us) < 16000ULL) {
+        return false; // Rate-limited (~60 Hz); caller retries next tick
     }
     s_last_push_us = now;
     s_push_queued = true;
     if (httpd_queue_work(s_server, ws_push_status_work, NULL) != ESP_OK) {
         s_push_queued = false;
+        return false;
     }
+    return true;
 }

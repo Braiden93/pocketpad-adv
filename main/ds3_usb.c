@@ -331,6 +331,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
         s_status.player_leds = (p[9] >> 1) & 0x0F;
     }
     portEXIT_CRITICAL(&s_lock);
+    ds3_usb_notify_host_change();
 }
 
 void tud_mount_cb(void)
@@ -339,6 +340,7 @@ void tud_mount_cb(void)
     s_status.usb_mounted = true;
     s_status.usb_suspended = false;
     portEXIT_CRITICAL(&s_lock);
+    ds3_usb_notify_host_change();
     ESP_LOGI(TAG, "USB mounted");
 }
 
@@ -354,6 +356,8 @@ void tud_umount_cb(void)
     s_rumble_small_until_us = 0;
     s_rumble_large_until_us = 0;
     portEXIT_CRITICAL(&s_lock);
+    x360_usb_clear_rumble();
+    ds3_usb_notify_host_change();
     ESP_LOGI(TAG, "USB unmounted");
 }
 
@@ -367,6 +371,8 @@ void tud_suspend_cb(bool remote_wakeup_en)
     s_rumble_small_until_us = 0;
     s_rumble_large_until_us = 0;
     portEXIT_CRITICAL(&s_lock);
+    x360_usb_clear_rumble();
+    ds3_usb_notify_host_change();
 }
 
 void tud_resume_cb(void)
@@ -501,8 +507,11 @@ static void ds3_usb_tx_task(void *arg)
             cur_hs.rumble_small,
         };
         if (memcmp(cur_sig, last_pushed, sizeof(cur_sig)) != 0) {
-            memcpy(last_pushed, cur_sig, sizeof(cur_sig));
-            ds3_web_notify_status();
+            // Only advance last_pushed if the WS push was actually queued;
+            // otherwise retry on the next 4 ms tick so fast ramps & stops never drop.
+            if (ds3_web_notify_status()) {
+                memcpy(last_pushed, cur_sig, sizeof(cur_sig));
+            }
         }
 
         if (!tud_mounted() || tud_suspended()) {
@@ -704,6 +713,13 @@ void ds3_usb_set_battery(int pct, bool charging)
     s_status.battery_pct = (uint8_t)pct;
     s_status.battery_charging = charging;
     portEXIT_CRITICAL(&s_lock);
+}
+
+void ds3_usb_notify_host_change(void)
+{
+    if (s_tx_task) {
+        xTaskNotifyGive(s_tx_task);
+    }
 }
 
 bool ds3_usb_is_connected(void)

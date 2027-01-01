@@ -22,6 +22,7 @@ bool x360_usb_send_report(const ds3_input_state_t *in);
 uint8_t x360_usb_get_leds(void);
 uint8_t x360_usb_get_rumble_small(void);
 uint8_t x360_usb_get_rumble_large(void);
+void    x360_usb_clear_rumble(void);
 bool    x360_usb_is_authenticated(void);
 
 #ifdef __cplusplus

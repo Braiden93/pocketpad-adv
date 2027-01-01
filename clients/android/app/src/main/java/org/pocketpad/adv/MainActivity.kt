@@ -605,7 +605,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
     private fun applyRumble(large: Int, small: Int, forceRefresh: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
         if (!forceRefresh && large == lastRumbleLargeSent && small == lastRumbleSmallSent) {
-            if ((large == 0 && small == 0) || (now - lastRumbleRefreshMs) < 250L) return
+            if ((large == 0 && small == 0) || (now - lastRumbleRefreshMs) < 600L) return
         }
         lastRumbleLargeSent = large
         lastRumbleSmallSent = small
@@ -622,15 +622,15 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
             if (ids.size >= 2) {
                 val builder = CombinedVibration.startParallel()
                 if (large > 0) {
-                    builder.addVibrator(ids[0], VibrationEffect.createOneShot(400L, large.coerceIn(1, 255)))
+                    builder.addVibrator(ids[0], VibrationEffect.createOneShot(1000L, large.coerceIn(1, 255)))
                 }
                 if (small > 0) {
-                    builder.addVibrator(ids[1], VibrationEffect.createOneShot(400L, small.coerceIn(1, 255)))
+                    builder.addVibrator(ids[1], VibrationEffect.createOneShot(1000L, small.coerceIn(1, 255)))
                 }
                 vm.vibrate(builder.combine())
             } else {
                 val amp = maxOf(large, small).coerceIn(1, 255)
-                val effect = VibrationEffect.createOneShot(400L, amp)
+                val effect = VibrationEffect.createOneShot(1000L, amp)
                 vm.vibrate(CombinedVibration.createParallel(effect))
             }
         } catch (_: Exception) {

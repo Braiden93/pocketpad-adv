@@ -379,24 +379,39 @@ static bool x360_drv_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control
 
 static bool x360_drv_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes)
 {
-    if (ep_addr == X360_EP_OUT && result == XFER_RESULT_SUCCESS && xferred_bytes >= 3) {
-        if (s_ep_out_buf[0] == 0x00 && s_ep_out_buf[1] == 0x08 && xferred_bytes >= 6) {
+    if (ep_addr == X360_EP_OUT && result == XFER_RESULT_SUCCESS) {
+        bool changed = false;
+        if (xferred_bytes >= 6 && s_ep_out_buf[0] == 0x00 && s_ep_out_buf[1] == 0x08) {
             // Rumble packet: [0]=0x00, [1]=0x08, [2]=0x00, [3]=large, [4]=small
-            s_rumble_large = s_ep_out_buf[3];
-            s_rumble_small = s_ep_out_buf[4];
-        } else if (s_ep_out_buf[0] == 0x01 && s_ep_out_buf[1] == 0x03) {
+            uint8_t large = s_ep_out_buf[3];
+            uint8_t small = s_ep_out_buf[4];
+            if (large != s_rumble_large || small != s_rumble_small) {
+                s_rumble_large = large;
+                s_rumble_small = small;
+                changed = true;
+            }
+        } else if (xferred_bytes >= 3 && s_ep_out_buf[0] == 0x01 && s_ep_out_buf[1] == 0x03) {
             // LED Ring command: 0x02/0x06=P1, 0x03/0x07=P2, 0x04/0x08=P3, 0x05/0x09=P4
             uint8_t led = s_ep_out_buf[2];
+            uint8_t mapped = s_leds;
             switch (led) {
-            case 0x02: case 0x06: s_leds = 0x01; break;
-            case 0x03: case 0x07: s_leds = 0x02; break;
-            case 0x04: case 0x08: s_leds = 0x04; break;
-            case 0x05: case 0x09: s_leds = 0x08; break;
-            case 0x00:            s_leds = 0x00; break;
+            case 0x02: case 0x06: mapped = 0x01; break;
+            case 0x03: case 0x07: mapped = 0x02; break;
+            case 0x04: case 0x08: mapped = 0x04; break;
+            case 0x05: case 0x09: mapped = 0x08; break;
+            case 0x00:            mapped = 0x00; break;
             default: break;
             }
+            if (mapped != s_leds) {
+                s_leds = mapped;
+                changed = true;
+            }
         }
+        // Always re-arm OUT endpoint even on short/unknown packets
         usbd_edpt_xfer(rhport, X360_EP_OUT, s_ep_out_buf, sizeof(s_ep_out_buf), false);
+        if (changed) {
+            ds3_usb_notify_host_change();
+        }
     }
     return true;
 }
@@ -532,4 +547,5 @@ bool x360_usb_send_report(const ds3_input_state_t *in)
 uint8_t x360_usb_get_leds(void)          { return s_leds; }
 uint8_t x360_usb_get_rumble_small(void)  { return s_rumble_small; }
 uint8_t x360_usb_get_rumble_large(void)  { return s_rumble_large; }
+void    x360_usb_clear_rumble(void)      { s_rumble_small = 0; s_rumble_large = 0; }
 bool    x360_usb_is_authenticated(void)  { return s_auth_done; }
