@@ -144,7 +144,7 @@ void ds3_input_update(void)
         .r2_analog = 0,
         .accel_x = DS3_IMU_NEUTRAL,
         .accel_y = DS3_IMU_NEUTRAL,
-        .accel_z = DS3_IMU_NEUTRAL,
+        .accel_z = DS3_IMU_Z_FLAT,
         .gyro_z  = DS3_IMU_NEUTRAL,
     };
 

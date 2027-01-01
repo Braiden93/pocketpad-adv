@@ -51,6 +51,7 @@ BTN_SQUARE   = 1 << 15
 BTN_PS       = 1 << 16
 
 IMU_NEUTRAL = 512
+IMU_Z_FLAT = 399  # Resting -1g on Z when flat face-up (512 - 113)
 
 
 def clamp(v: float, lo: int, hi: int) -> int:
@@ -294,7 +295,7 @@ class ControllerState:
 
         self.accel_x = IMU_NEUTRAL
         self.accel_y = IMU_NEUTRAL
-        self.accel_z = IMU_NEUTRAL
+        self.accel_z = IMU_Z_FLAT
         self.gyro_z = IMU_NEUTRAL
         self.imu_active = False
 
@@ -389,8 +390,9 @@ class ControllerState:
             ay = self.raw_imu[ecodes.ABS_Y]
             az = self.raw_imu[ecodes.ABS_Z]
             gy = self.raw_imu[ecodes.ABS_RY]
-            # Convert Linux hid-playstation IMU (X=right, Y=up, Z=toward player; RY=yaw) -> PS3 Sixaxis 10-bit
-            self.accel_x = clamp(512.0 - (ax / self.acc_res[ecodes.ABS_X]) * 113.0, 0, 1023)
+            # Convert Linux hid-playstation IMU (+X right, +Y up, +Z toward player; RY=yaw) -> PS3 Sixaxis wire 10-bit
+            # Genuine DS3 wire frame: X=+1g left-grip down, Y=-1g front down / +1g back down, Z=-1g flat face-up
+            self.accel_x = clamp(512.0 + (ax / self.acc_res[ecodes.ABS_X]) * 113.0, 0, 1023)
             self.accel_y = clamp(512.0 - (az / self.acc_res[ecodes.ABS_Z]) * 113.0, 0, 1023)
             self.accel_z = clamp(512.0 - (ay / self.acc_res[ecodes.ABS_Y]) * 113.0, 0, 1023)
             self.gyro_z  = clamp(512.0 + (gy / self.gyro_res_y) * (123.0 / 90.0), 0, 1023)

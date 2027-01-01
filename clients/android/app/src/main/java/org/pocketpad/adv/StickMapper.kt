@@ -26,6 +26,7 @@ object StickMapper {
     const val BTN_PS       = 1 shl 16
 
     const val IMU_NEUTRAL = 512
+    const val IMU_Z_FLAT = 399 // Resting -1g on Z when flat face-up (512 - 113)
 
     fun clamp255(v: Double): Int = v.roundToInt().coerceIn(0, 255)
     fun clamp10(v: Double): Int = v.roundToInt().coerceIn(0, 1023)

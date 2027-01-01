@@ -150,7 +150,7 @@ static const char s_pad_html[] =
 "</div>"
 "<script>"
 "let ws=null,touchMask=0,txCount=0,lastSent=0,pingSent=0,lastGpId='';"
-"let imuActive=false,imuAx=512,imuAy=512,imuAz=512,imuGz=512,hidDev=null;"
+"let imuActive=false,imuAx=512,imuAy=512,imuAz=399,imuGz=512,hidDev=null;"
 "const lastBuf=new Uint8Array(18),curBuf=new Uint8Array(18);"
 "const elWs=document.getElementById('ws'),elUsb=document.getElementById('usb'),elHz=document.getElementById('hz'),elMode=document.getElementById('mbtn');"
 "const elImu=document.getElementById('imust'),elGbtn=document.getElementById('gbtn');"
@@ -220,7 +220,7 @@ static const char s_pad_html[] =
 "    if(go<0) return;"
 "    const gy=d.getInt16(go+2,true);"
 "    const ax=d.getInt16(ao,true),ay=d.getInt16(ao+2,true),az=d.getInt16(ao+4,true);"
-"    imuAx=clamp10(512-(ax*113)/8192);"
+"    imuAx=clamp10(512+(ax*113)/8192);"
 "    imuAy=clamp10(512-(az*113)/8192);"
 "    imuAz=clamp10(512-(ay*113)/8192);"
 "    imuGz=clamp10(512+gy/12);"
@@ -239,8 +239,8 @@ static const char s_pad_html[] =
 "   window.addEventListener('devicemotion',(ev)=>{"
 "    const a=ev.accelerationIncludingGravity,r=ev.rotationRate;"
 "    if(a&&a.x!==null){"
-"     imuAx=clamp10(512-(a.x/9.81)*113);"
-"     imuAy=clamp10(512-(a.y/9.81)*113);"
+"     imuAx=clamp10(512+(a.x/9.81)*113);"
+"     imuAy=clamp10(512+(a.y/9.81)*113);"
 "     imuAz=clamp10(512-(a.z/9.81)*113);"
 "     if(r&&r.alpha!==null) imuGz=clamp10(512+r.alpha*1.37);"
 "     imuActive=true;"
@@ -486,7 +486,7 @@ static esp_err_t handle_ws(httpd_req_t *req)
             .r2_analog = buf[9],
             .accel_x   = DS3_IMU_NEUTRAL,
             .accel_y   = DS3_IMU_NEUTRAL,
-            .accel_z   = DS3_IMU_NEUTRAL,
+            .accel_z   = DS3_IMU_Z_FLAT,
             .gyro_z    = DS3_IMU_NEUTRAL,
         };
         if (pkt.len >= 18) {

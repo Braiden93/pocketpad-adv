@@ -66,7 +66,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
     @Volatile private var imuActive = false
     @Volatile private var imuAx = StickMapper.IMU_NEUTRAL
     @Volatile private var imuAy = StickMapper.IMU_NEUTRAL
-    @Volatile private var imuAz = StickMapper.IMU_NEUTRAL
+    @Volatile private var imuAz = StickMapper.IMU_Z_FLAT
     @Volatile private var imuGz = StickMapper.IMU_NEUTRAL
 
     // Telemetry
@@ -488,7 +488,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
         imuActive = false
         imuAx = StickMapper.IMU_NEUTRAL
         imuAy = StickMapper.IMU_NEUTRAL
-        imuAz = StickMapper.IMU_NEUTRAL
+        imuAz = StickMapper.IMU_Z_FLAT
         imuGz = StickMapper.IMU_NEUTRAL
     }
 
@@ -510,6 +510,22 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                 ) {
                     sm = padSm
                     label = "Controller IMU"
+                } else {
+                    // Some Android kernels expose DualSense/DS4 Motion Sensors as a separate InputDevice
+                    for (id in inputManager.inputDeviceIds) {
+                        val d = inputManager.getInputDevice(id) ?: continue
+                        if (d.isVirtual) continue
+                        if (d.vendorId == pad.vendorId && d.productId == pad.productId) {
+                            val dSm = d.sensorManager
+                            if (dSm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null ||
+                                dSm.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+                            ) {
+                                sm = dSm
+                                label = "Controller IMU"
+                                break
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -538,13 +554,24 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> {
-                // Android m/s^2 (+X right, +Y up, +Z toward user) -> PS3 Sixaxis 10-bit (113/g, neutral 512)
+                // Genuine DS3 wire frame (0g=512, 1g=113):
+                //   X: +1g left-grip down, -1g right-grip down
+                //   Y: -1g front/triggers down, +1g back down (pitch)
+                //   Z: -1g flat face-up (399), +1g upside down (625)
                 val gx = event.values[0] / 9.80665
                 val gy = event.values[1] / 9.80665
                 val gz = event.values[2] / 9.80665
-                imuAx = StickMapper.clamp10(512.0 - gx * 113.0)
-                imuAy = StickMapper.clamp10(512.0 - gz * 113.0)
-                imuAz = StickMapper.clamp10(512.0 - gy * 113.0)
+                if (gyroSource == GyroSource.PHONE) {
+                    // Android Phone SensorManager: +X right, +Y forward/top, +Z up (+1g when flat)
+                    imuAx = StickMapper.clamp10(512.0 + gx * 113.0)
+                    imuAy = StickMapper.clamp10(512.0 + gy * 113.0)
+                    imuAz = StickMapper.clamp10(512.0 - gz * 113.0)
+                } else {
+                    // DualSense/DS4 via Android hid-playstation (.kl): +X right, +Y up (+1g when flat), +Z toward player
+                    imuAx = StickMapper.clamp10(512.0 + gx * 113.0)
+                    imuAy = StickMapper.clamp10(512.0 - gz * 113.0)
+                    imuAz = StickMapper.clamp10(512.0 - gy * 113.0)
+                }
                 imuActive = true
             }
             Sensor.TYPE_GYROSCOPE -> {

@@ -32,6 +32,7 @@ extern "C" {
 #define DS3_BTN_PS        (1u << 16)
 
 #define DS3_IMU_NEUTRAL   512u
+#define DS3_IMU_Z_FLAT    399u  // Resting -1g on Z when flat face-up (512 - 113)
 
 typedef struct {
     uint32_t buttons;      // DS3_BTN_* bitmask (all 17 buttons)
