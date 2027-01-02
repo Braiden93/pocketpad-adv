@@ -1,6 +1,7 @@
 package org.pocketpad.adv
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -274,9 +275,18 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                 pillWs.text = if (useUdp) "UDP: Idle" else "WS: Idle"
             }
         }
-        (btnProto.layoutParams as? LinearLayout.LayoutParams)?.marginEnd = d(6)
+        val btnWifi = makeSmallButton("Wi-Fi", "#1E293B") { showWifiSetupDialog() }
+        val btnParams = {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = d(6) }
+        }
+        btnWifi.layoutParams = btnParams()
+        btnProto.layoutParams = btnParams()
         btnMode = makeSmallButton("PS3 DS3", "#1E293B") { toggleMode() }
         header.addView(title)
+        header.addView(btnWifi)
         header.addView(btnProto)
         header.addView(btnMode)
         col.addView(header)
@@ -902,6 +912,162 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
             }
         }
         uiHandler.post(uiTick)
+    }
+
+    private fun showWifiSetupDialog() {
+        val dp = resources.displayMetrics.density
+        fun d(v: Int) = (v * dp).toInt()
+
+        val curHost = ipInput.text.toString().trim().removePrefix("http://").substringBefore("/")
+        var useSetupAp = !connected
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(d(16), d(14), d(16), d(10))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+        }
+
+        val hintView = TextView(this).apply {
+            text = "1. Hold Fn+W on Cardputer-ADV and join Wi-Fi 'Cardputer-SixAxis-Setup'.\n2. Tap Scan 2.4 GHz, pick your router, and Save & Connect."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, 0, 0, d(10))
+        }
+        box.addView(hintView)
+
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        lateinit var btnTarget: Button
+        btnTarget = makeSmallButton(
+            if (useSetupAp || curHost.isEmpty()) "Target: AP (192.168.4.1)" else "Target: $curHost",
+            "#1E293B"
+        ) {
+            if (curHost.isNotEmpty() && curHost != "192.168.4.1") {
+                useSetupAp = !useSetupAp
+                btnTarget.text = if (useSetupAp) "Target: AP (192.168.4.1)" else "Target: $curHost"
+            }
+        }
+        btnTarget.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = d(8)
+        }
+
+        val listWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, d(8), 0, d(8))
+        }
+        val listScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, d(150)).apply {
+                topMargin = d(8)
+                bottomMargin = d(8)
+            }
+            background = roundBg("#0B1020", "#1E293B", d(8))
+            addView(listWrap)
+        }
+
+        val ssidInput = EditText(this).apply {
+            hint = "2.4 GHz Wi-Fi SSID"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            setPadding(d(12), d(10), d(12), d(10))
+            background = roundBg("#0B1020", "#334155", d(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(8) }
+        }
+        val passInput = EditText(this).apply {
+            hint = "Wi-Fi Password (blank if Open)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#64748B"))
+            setPadding(d(12), d(10), d(12), d(10))
+            background = roundBg("#0B1020", "#334155", d(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = d(8) }
+        }
+        val statusText = TextView(this).apply {
+            text = "Tap Scan 2.4 GHz to list nearby networks."
+            textSize = 12f
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+
+        val btnScan = makeSmallButton("Scan 2.4 GHz", "#0F766E") {
+            val target = if (useSetupAp || curHost.isEmpty()) "192.168.4.1" else curHost
+            statusText.text = "Scanning 2.4 GHz networks via $target..."
+            listWrap.removeAllViews()
+            bgExec.execute {
+                val nets = WsClient.scanWifi(target)
+                uiHandler.post {
+                    if (nets == null) {
+                        statusText.text = "Scan failed. Join 'Cardputer-SixAxis-Setup' Wi-Fi first."
+                        return@post
+                    }
+                    if (nets.isEmpty()) {
+                        statusText.text = "No 2.4 GHz networks found."
+                        return@post
+                    }
+                    statusText.text = "Found ${nets.size} network(s). Tap one to select:"
+                    for (n in nets) {
+                        val row = TextView(this).apply {
+                            text = "${n.ssid}   (${n.rssi} dBm • ${n.auth})"
+                            textSize = 13f
+                            setTextColor(Color.parseColor("#E2E8F0"))
+                            setPadding(d(12), d(10), d(12), d(10))
+                            setOnClickListener {
+                                ssidInput.setText(n.ssid)
+                                if (n.open) passInput.setText("") else passInput.requestFocus()
+                                statusText.text = "Selected '${n.ssid}'. Enter password and tap Save & Connect."
+                            }
+                        }
+                        listWrap.addView(row)
+                    }
+                }
+            }
+        }
+        topRow.addView(btnTarget)
+        topRow.addView(btnScan)
+
+        val btnSave = makeSmallButton("Save & Connect", "#2563EB") {
+            val ssid = ssidInput.text.toString().trim()
+            if (ssid.isEmpty()) {
+                statusText.text = "Enter or tap a Wi-Fi SSID first."
+                return@makeSmallButton
+            }
+            val pass = passInput.text.toString()
+            val target = if (useSetupAp || curHost.isEmpty()) "192.168.4.1" else curHost
+            statusText.text = "Sending credentials for '$ssid' to $target..."
+            bgExec.execute {
+                val ok = WsClient.connectWifi(target, ssid, pass)
+                uiHandler.post {
+                    statusText.text = if (ok) {
+                        "Saved! Cardputer-ADV is joining '$ssid'. Reconnect your phone to your router Wi-Fi and enter the IP shown on the Cardputer screen."
+                    } else {
+                        "Failed to send credentials to $target."
+                    }
+                }
+            }
+        }
+        btnSave.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = d(8) }
+
+        box.addView(topRow)
+        box.addView(listScroll)
+        box.addView(ssidInput)
+        box.addView(passInput)
+        box.addView(statusText)
+        box.addView(btnSave)
+
+        AlertDialog.Builder(this)
+            .setTitle("First-Time Wi-Fi Setup")
+            .setView(box)
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun stopLoops() {

@@ -11,6 +11,22 @@ import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class WifiNetwork(
+    val ssid: String,
+    val rssi: Int,
+    val auth: String,
+    val open: Boolean
+)
+
+data class DeviceStatus(
+    val mode: String,
+    val batt: Int,
+    val charging: Boolean,
+    val ssid: String
+)
 
 /**
  * Lightweight RFC 6455 binary WebSocket client over raw TCP_NODELAY socket.
@@ -224,15 +240,69 @@ class WsClient(
 
     companion object {
         fun fetchMode(host: String, port: Int = 80): String? {
+            return fetchStatus(host, port)?.mode
+        }
+
+        fun fetchStatus(host: String, port: Int = 80): DeviceStatus? {
             return try {
                 val conn = URL("http://$host:$port/api/status").openConnection() as HttpURLConnection
                 conn.connectTimeout = 2000
                 conn.readTimeout = 2000
                 val text = conn.inputStream.bufferedReader().readText()
                 conn.disconnect()
-                if (text.contains("\"x360\"")) "x360" else "ps3"
+                val obj = JSONObject(text)
+                DeviceStatus(
+                    mode = obj.optString("mode", "ps3"),
+                    batt = obj.optInt("batt", -1),
+                    charging = obj.optBoolean("charging", false),
+                    ssid = obj.optString("ssid", "")
+                )
             } catch (_: Exception) {
                 null
+            }
+        }
+
+        fun scanWifi(host: String, port: Int = 80): List<WifiNetwork>? {
+            return try {
+                val conn = URL("http://$host:$port/api/scan").openConnection() as HttpURLConnection
+                conn.connectTimeout = 3000
+                conn.readTimeout = 9000
+                val text = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                val arr = JSONArray(text)
+                val out = ArrayList<WifiNetwork>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    out.add(
+                        WifiNetwork(
+                            ssid = o.optString("ssid", ""),
+                            rssi = o.optInt("rssi", -99),
+                            auth = o.optString("auth", "SEC"),
+                            open = o.optBoolean("open", false)
+                        )
+                    )
+                }
+                out
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun connectWifi(host: String, ssid: String, pass: String, port: Int = 80): Boolean {
+            return try {
+                val conn = URL("http://$host:$port/api/connect").openConnection() as HttpURLConnection
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 3000
+                conn.readTimeout = 4000
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json")
+                val body = JSONObject().put("ssid", ssid).put("pass", pass).toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val ok = conn.responseCode in 200..299
+                conn.disconnect()
+                ok
+            } catch (_: Exception) {
+                false
             }
         }
 
