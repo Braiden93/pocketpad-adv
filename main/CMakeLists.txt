@@ -7,6 +7,7 @@ idf_component_register(
         "ds3_ui.cpp"
         "ds3_wifi.c"
         "ds3_web.c"
+        "ds3_udp.c"
         "hal/adafruit_tca8418/Adafruit_TCA8418.cpp"
         "../components/libxsm3/xsm3.c"
         "../components/libxsm3/usbdsec.c"

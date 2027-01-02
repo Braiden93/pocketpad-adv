@@ -112,7 +112,7 @@ static void start_sta_internal(const char *ssid, const char *pass)
     ESP_ERROR_CHECK(esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20));
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_ps(WIFI_PS_NONE);
-    esp_wifi_set_max_tx_power(84); // Max TX power (20 dBm clamp on ESP32-S3)
+    esp_wifi_set_max_tx_power(72); // ~18 dBm (cleaner PA linearity on compact PCB antenna)
 }
 
 void ds3_wifi_start_setup_ap(void)
@@ -136,7 +136,7 @@ void ds3_wifi_start_setup_ap(void)
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
     esp_wifi_set_ps(WIFI_PS_NONE);
-    esp_wifi_set_max_tx_power(84);
+    esp_wifi_set_max_tx_power(72);
 
     portENTER_CRITICAL(&s_lock);
     s_net.state = DS3_WIFI_AP_SETUP;

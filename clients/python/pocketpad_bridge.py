@@ -220,6 +220,64 @@ class RawWebSocket:
                 self.sock.sendall(hdr + masked)
 
 
+class RawUdpClient:
+    """Zero-head-of-line-blocking UDP fast-path client (port 5050, WMM Voice QoS)."""
+
+    def __init__(self, host: str, port: int = 5050):
+        self.host = host
+        self.port = port
+        self.sock: socket.socket | None = None
+
+    def connect(self) -> None:
+        self.close()
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            # DSCP CS6 (0xC0) -> WMM Voice (AC_VO) for lowest Wi-Fi airtime latency
+            s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 0xC0)
+        except OSError:
+            pass
+        s.setblocking(False)
+        s.connect((self.host, self.port))
+        self.sock = s
+
+    def close(self) -> None:
+        if self.sock is not None:
+            try:
+                # Notify Cardputer-ADV to immediately release sticks/buttons
+                self.sock.send(b"\x55")
+            except OSError:
+                pass
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def send_binary(self, payload: bytes) -> None:
+        if self.sock is None:
+            raise ConnectionError("Not connected")
+        try:
+            self.sock.send(payload)
+        except BlockingIOError:
+            pass
+
+    def poll_frames(self) -> list[bytes]:
+        if self.sock is None:
+            return []
+        frames: list[bytes] = []
+        while True:
+            try:
+                data = self.sock.recv(128)
+                if data:
+                    frames.append(data)
+            except BlockingIOError:
+                break
+            except ConnectionRefusedError:
+                # Transient ICMP port unreachable if Cardputer is rebooting
+                break
+        return frames
+
+
 def discover_devices() -> tuple[list[evdev.InputDevice], list[evdev.InputDevice]]:
     gamepads: list[evdev.InputDevice] = []
     motions: list[evdev.InputDevice] = []
@@ -407,7 +465,7 @@ class ControllerState:
             self.gyro_z  = clamp(512.0 + (gy / self.gyro_res_y) * (123.0 / 90.0), 0, 1023)
             self.imu_active = True
 
-    def build_packet(self) -> tuple[bytes, int, int, int, int]:
+    def build_packet(self, udp_seq: int | None = None) -> tuple[bytes, bytes, int, int, int, int]:
         with self.lock:
             lx, ly = map_stick(self._norm_axis(ecodes.ABS_X), self._norm_axis(ecodes.ABS_Y), self.deadzone, self.square_scale)
             rx, ry = map_stick(self._norm_axis(self.rs_x_code), self._norm_axis(self.rs_y_code), self.deadzone, self.square_scale)
@@ -422,9 +480,8 @@ class ControllerState:
                 mask |= BTN_R2
             elif mask & BTN_R2:
                 r2 = 255
-            pkt = struct.pack(
-                "<BBBBBBBBBBHHHH",
-                0x53,
+            body = struct.pack(
+                "<BBBBBBBBBHHHH",
                 mask & 0xFF,
                 (mask >> 8) & 0xFF,
                 (mask >> 16) & 0x01,
@@ -435,7 +492,11 @@ class ControllerState:
                 self.accel_z & 0x3FF,
                 self.gyro_z & 0x3FF,
             )
-            return pkt, lx, ly, rx, ry
+            if udp_seq is not None:
+                pkt = struct.pack("<BH", 0x54, udp_seq & 0xFFFF) + body
+            else:
+                pkt = b"\x53" + body
+            return pkt, body, lx, ly, rx, ry
 
     def set_rumble(self, large_0_255: int, small_0_255: int = 0) -> None:
         if not self.has_rumble or self.rumble_scale <= 0.0:
@@ -478,7 +539,9 @@ def switch_mode(host: str, port: int, mode: str) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="PocketPad-ADV low-latency controller + Sixaxis gyro bridge")
     ap.add_argument("host", nargs="?", help="PocketPad-ADV IP address (e.g. 192.168.1.142)")
+    ap.add_argument("--transport", choices=["udp", "ws"], default="udp", help="Transport: udp (default, lowest latency) or ws")
     ap.add_argument("--port", type=int, default=80, help="HTTP/WS port (default: 80)")
+    ap.add_argument("--udp-port", type=int, default=5050, help="UDP fast-path port (default: 5050)")
     ap.add_argument("--device", help="Explicit gamepad evdev path (e.g. /dev/input/event15)")
     ap.add_argument("--motion", help="Explicit motion sensor evdev path")
     ap.add_argument("--no-gyro", action="store_true", help="Disable Sixaxis IMU/gyro forwarding")
@@ -528,7 +591,11 @@ def main() -> int:
         print(f"Motion  : {motion.path} ({motion.name})")
     else:
         print("Motion  : None (buttons + sticks only)")
-    print(f"Target  : ws://{args.host}:{args.port}/ws @ {args.rate} Hz (deadzone={args.deadzone:.2f})")
+    use_udp = (args.transport == "udp")
+    if use_udp:
+        print(f"Target  : udp://{args.host}:{args.udp_port} @ {args.rate} Hz (deadzone={args.deadzone:.2f}, WMM VO)")
+    else:
+        print(f"Target  : ws://{args.host}:{args.port}/ws @ {args.rate} Hz (deadzone={args.deadzone:.2f})")
 
     rumble_scale = 0.0 if args.no_rumble else args.rumble_scale
     state = ControllerState(gp, motion, args.deadzone, not args.no_square, rumble_scale=rumble_scale)
@@ -558,12 +625,14 @@ def main() -> int:
     t_in = threading.Thread(target=input_loop, daemon=True)
     t_in.start()
 
-    ws = RawWebSocket(args.host, args.port)
+    client: RawUdpClient | RawWebSocket = RawUdpClient(args.host, args.udp_port) if use_udp else RawWebSocket(args.host, args.port)
     period = 1.0 / max(10, min(1000, args.rate))
-    last_pkt = b""
+    last_body = b""
     last_sent = 0.0
     last_ping = 0.0
     ping_sent = 0.0
+    ping_token = 0
+    udp_seq = 0
     rtt_ms = -1
     usb_ok = False
     leds = 0
@@ -572,27 +641,38 @@ def main() -> int:
 
     while not stop_ev.is_set():
         try:
-            ws.connect()
-            print("Connected to PocketPad-ADV!")
-            last_pkt = b""
+            client.connect()
+            print(f"Connected to PocketPad-ADV ({'UDP' if use_udp else 'WS'})!")
+            last_body = b""
             while not stop_ev.is_set():
                 now = time.monotonic()
-                pkt, lx, ly, rx, ry = state.build_packet()
-                if pkt != last_pkt or (now - last_sent) >= 0.04:
-                    ws.send_binary(pkt)
-                    last_pkt = pkt
+                pkt, body, lx, ly, rx, ry = state.build_packet(udp_seq if use_udp else None)
+                if body != last_body or (now - last_sent) >= 0.04:
+                    client.send_binary(pkt)
+                    if use_udp:
+                        udp_seq = (udp_seq + 1) & 0xFFFF
+                    last_body = body
                     last_sent = now
                     tx_count += 1
 
                 if (now - last_ping) >= 1.0:
-                    ws.send_binary(b"\x50")
+                    ping_token = (ping_token + 1) & 0xFFFFFFFF
                     ping_sent = now
                     last_ping = now
+                    if use_udp:
+                        client.send_binary(struct.pack("<BI", 0x50, ping_token))
+                    else:
+                        client.send_binary(b"\x50")
 
                 latest_rumble: tuple[int, int] | None = None
-                for frame in ws.poll_frames():
+                for frame in client.poll_frames():
                     if len(frame) >= 4 and frame[0] == 0x44:
-                        if ping_sent > 0:
+                        if use_udp and len(frame) >= 9:
+                            tok = struct.unpack("<I", frame[5:9])[0]
+                            if tok == ping_token and ping_sent > 0:
+                                rtt_ms = int(round((time.monotonic() - ping_sent) * 1000))
+                                ping_sent = 0.0
+                        elif not use_udp and ping_sent > 0:
                             rtt_ms = int(round((time.monotonic() - ping_sent) * 1000))
                             ping_sent = 0.0
                         usb_ok = (frame[1] & 1) != 0
@@ -610,8 +690,9 @@ def main() -> int:
                 if (now - hz_time) >= 1.0:
                     p_str = "".join(f"P{i+1}" for i in range(4) if leds & (1 << i)) or "--"
                     imu_str = f"X:{state.accel_x} Y:{state.accel_y} Z:{state.accel_z} G:{state.gyro_z}" if state.imu_active else "OFF"
+                    proto = "UDP" if use_udp else "WS"
                     sys.stdout.write(
-                        f"\rWS:{rtt_ms:2d}ms | USB:{'OK' if usb_ok else 'NO'} | {p_str:4s} | {tx_count:3d} Hz | "
+                        f"\r{proto}:{rtt_ms:2d}ms | USB:{'OK' if usb_ok else 'NO'} | {p_str:4s} | {tx_count:3d} Hz | "
                         f"L:{lx:3d},{ly:3d} R:{rx:3d},{ry:3d} | IMU:{imu_str:24s}"
                     )
                     sys.stdout.flush()
@@ -621,14 +702,14 @@ def main() -> int:
                 time.sleep(period)
         except (OSError, ConnectionError) as exc:
             state.set_rumble(0, 0)
-            ws.close()
+            client.close()
             if not stop_ev.is_set():
                 sys.stdout.write(f"\rDisconnected ({exc}); retrying in 1s...                    ")
                 sys.stdout.flush()
                 time.sleep(1.0)
 
     state.set_rumble(0, 0)
-    ws.close()
+    client.close()
     print("\nStopped.")
     return 0
 

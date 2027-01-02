@@ -80,4 +80,38 @@ object StickMapper {
         out[16] = (cGz and 0xFF).toByte()
         out[17] = ((cGz ushr 8) and 0x03).toByte()
     }
+
+    fun packUdpFrame(
+        out: ByteArray,
+        seq: Int,
+        buttons: Int,
+        lx: Int, ly: Int, rx: Int, ry: Int,
+        l2: Int, r2: Int,
+        ax: Int, ay: Int, az: Int, gz: Int
+    ) {
+        out[0] = 0x54
+        out[1] = (seq and 0xFF).toByte()
+        out[2] = ((seq ushr 8) and 0xFF).toByte()
+        out[3] = (buttons and 0xFF).toByte()
+        out[4] = ((buttons ushr 8) and 0xFF).toByte()
+        out[5] = ((buttons ushr 16) and 0x01).toByte()
+        out[6] = lx.toByte()
+        out[7] = ly.toByte()
+        out[8] = rx.toByte()
+        out[9] = ry.toByte()
+        out[10] = l2.toByte()
+        out[11] = r2.toByte()
+        val cAx = ax and 0x3FF
+        val cAy = ay and 0x3FF
+        val cAz = az and 0x3FF
+        val cGz = gz and 0x3FF
+        out[12] = (cAx and 0xFF).toByte()
+        out[13] = ((cAx ushr 8) and 0x03).toByte()
+        out[14] = (cAy and 0xFF).toByte()
+        out[15] = ((cAy ushr 8) and 0x03).toByte()
+        out[16] = (cAz and 0xFF).toByte()
+        out[17] = ((cAz ushr 8) and 0x03).toByte()
+        out[18] = (cGz and 0xFF).toByte()
+        out[19] = ((cGz ushr 8) and 0x03).toByte()
+    }
 }

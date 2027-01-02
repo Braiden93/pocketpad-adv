@@ -49,6 +49,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
 
     private var gyroSource = GyroSource.CONTROLLER
     private var curMode = "ps3"
+    @Volatile private var useUdp = true
     private var connected = false
 
     // Shared input state
@@ -71,6 +72,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
 
     // Telemetry
     @Volatile private var pingSentMs = 0L
+    @Volatile private var pingToken = 0
     @Volatile private var rttMs = -1L
     @Volatile private var usbOk = false
     @Volatile private var playerLeds = 0
@@ -91,6 +93,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
     // UI references
     private lateinit var ipInput: EditText
     private lateinit var btnConnect: Button
+    private lateinit var btnProto: Button
     private lateinit var btnMode: Button
     private lateinit var btnGyro: Button
     private lateinit var pillWs: TextView
@@ -102,6 +105,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
     private lateinit var txtImu: TextView
 
     private lateinit var wsClient: WsClient
+    private lateinit var udpClient: UdpClient
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -148,8 +152,49 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
             }
         )
 
-        buildUi()
+        udpClient = UdpClient(
+            onConnected = {
+                connected = true
+                uiHandler.post {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    pillWs.text = "UDP: Active"
+                    stylePill(pillWs, ok = true)
+                    btnConnect.text = "Disconnect"
+                }
+                refreshModeAsync()
+            },
+            onDisconnected = { reason ->
+                connected = false
+                usbOk = false
+                playerLeds = 0
+                curRumbleLarge = 0
+                curRumbleSmall = 0
+                applyRumble(0, 0)
+                uiHandler.post {
+                    pillWs.text = "UDP: $reason"
+                    stylePill(pillWs, ok = false)
+                    pillUsb.text = "USB: --"
+                    stylePill(pillUsb, ok = false)
+                    updateLedsUi(0)
+                }
+            },
+            onStatusFrame = { usb, leds, rumbleLarge, rumbleSmall, tok ->
+                if (tok != null && tok == pingToken && pingSentMs > 0L) {
+                    rttMs = SystemClock.elapsedRealtime() - pingSentMs
+                    pingSentMs = 0L
+                }
+                usbOk = usb
+                playerLeds = leds
+                curRumbleLarge = rumbleLarge
+                curRumbleSmall = rumbleSmall
+                applyRumble(rumbleLarge, rumbleSmall)
+            }
+        )
+
         val prefs = getSharedPreferences("pocketpad", Context.MODE_PRIVATE)
+        useUdp = prefs.getBoolean("use_udp", true)
+
+        buildUi()
         ipInput.setText(prefs.getString("host", "192.168.1.100"))
 
         refreshGamepad()
@@ -178,6 +223,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
         curRumbleSmall = 0
         applyRumble(0, 0)
         wsClient.stop()
+        udpClient.stop()
         bgExec.shutdownNow()
     }
 
@@ -211,8 +257,27 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
             setTextColor(Color.parseColor("#38BDF8"))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        btnProto = makeSmallButton(if (useUdp) "UDP" else "WS", "#0F766E") {
+            useUdp = !useUdp
+            btnProto.text = if (useUdp) "UDP" else "WS"
+            getSharedPreferences("pocketpad", Context.MODE_PRIVATE)
+                .edit().putBoolean("use_udp", useUdp).apply()
+            if (wsClient.isConnected || udpClient.isConnected) {
+                wsClient.stop()
+                udpClient.stop()
+                connected = false
+                val host = ipInput.text.toString().trim().removePrefix("http://").substringBefore("/")
+                if (host.isNotEmpty()) {
+                    if (useUdp) udpClient.start(host, 5050) else wsClient.start(host, 80)
+                }
+            } else {
+                pillWs.text = if (useUdp) "UDP: Idle" else "WS: Idle"
+            }
+        }
+        (btnProto.layoutParams as? LinearLayout.LayoutParams)?.marginEnd = d(6)
         btnMode = makeSmallButton("PS3 DS3", "#1E293B") { toggleMode() }
         header.addView(title)
+        header.addView(btnProto)
         header.addView(btnMode)
         col.addView(header)
 
@@ -235,22 +300,29 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
         }
         btnConnect = makeSmallButton("Connect", "#2563EB") {
             ipInput.clearFocus()
-            if (wsClient.isConnected || btnConnect.text == "Disconnect") {
+            if (wsClient.isConnected || udpClient.isConnected || btnConnect.text == "Disconnect") {
                 wsClient.stop()
+                udpClient.stop()
                 connected = false
+                rttMs = -1L
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 btnConnect.text = "Connect"
-                pillWs.text = "WS: Disconnected"
+                pillWs.text = if (useUdp) "UDP: Disconnected" else "WS: Disconnected"
                 stylePill(pillWs, ok = false)
             } else {
                 val host = ipInput.text.toString().trim().removePrefix("http://").substringBefore("/")
                 if (host.isNotEmpty()) {
                     getSharedPreferences("pocketpad", Context.MODE_PRIVATE)
                         .edit().putString("host", host).apply()
-                    pillWs.text = "WS: Connecting..."
+                    rttMs = -1L
+                    pillWs.text = if (useUdp) "UDP: Connecting..." else "WS: Connecting..."
                     stylePill(pillWs, ok = false)
                     btnConnect.text = "Disconnect"
-                    wsClient.start(host, 80)
+                    if (useUdp) {
+                        udpClient.start(host, 5050)
+                    } else {
+                        wsClient.start(host, 80)
+                    }
                 }
             }
         }
@@ -264,7 +336,7 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, d(10), 0, 0)
         }
-        pillWs = makePill("WS: Idle", d(6))
+        pillWs = makePill(if (useUdp) "UDP: Idle" else "WS: Idle", d(6))
         pillUsb = makePill("USB: --", d(6))
         pillHz = makePill("0 Hz", d(6))
         pills.addView(pillWs)
@@ -718,7 +790,10 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
     private fun startLoops() {
         stopLoops()
         val curBuf = ByteArray(18)
+        val udpBuf = ByteArray(20)
         val lastBuf = ByteArray(18)
+        val pingBuf = ByteArray(5)
+        var udpSeq = 0
         var lastSentMs = 0L
         var lastPingMs = 0L
         var hzWindowMs = SystemClock.elapsedRealtime()
@@ -746,7 +821,9 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
 
                     lastLx = lx; lastLy = ly; lastRx = rx; lastRy = ry; lastL2 = l2; lastR2 = r2
 
-                    if (wsClient.isConnected) {
+                    val activeUdp = useUdp && udpClient.isConnected
+                    val activeWs = !useUdp && wsClient.isConnected
+                    if (activeUdp || activeWs) {
                         StickMapper.packFrame(curBuf, mask, lx, ly, rx, ry, l2, r2, imuAx, imuAy, imuAz, imuGz)
                         var changed = false
                         for (i in 1 until 10) {
@@ -762,7 +839,14 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                             }
                         }
                         if (changed || (now - lastSentMs) >= 40L) {
-                            if (wsClient.sendBinary(curBuf)) {
+                            val sent = if (activeUdp) {
+                                StickMapper.packUdpFrame(udpBuf, udpSeq, mask, lx, ly, rx, ry, l2, r2, imuAx, imuAy, imuAz, imuGz)
+                                udpClient.sendBinary(udpBuf)
+                            } else {
+                                wsClient.sendBinary(curBuf)
+                            }
+                            if (sent) {
+                                if (activeUdp) udpSeq = (udpSeq + 1) and 0xFFFF
                                 System.arraycopy(curBuf, 0, lastBuf, 0, 18)
                                 lastSentMs = now
                                 txCount++
@@ -771,7 +855,18 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                         if ((now - lastPingMs) >= 1000L) {
                             pingSentMs = now
                             lastPingMs = now
-                            wsClient.sendBinary(byteArrayOf(0x50))
+                            if (activeUdp) {
+                                val tok = pingToken + 1
+                                pingToken = tok
+                                pingBuf[0] = 0x50
+                                pingBuf[1] = (tok and 0xFF).toByte()
+                                pingBuf[2] = ((tok ushr 8) and 0xFF).toByte()
+                                pingBuf[3] = ((tok ushr 16) and 0xFF).toByte()
+                                pingBuf[4] = ((tok ushr 24) and 0xFF).toByte()
+                                udpClient.sendBinary(pingBuf)
+                            } else {
+                                wsClient.sendBinary(byteArrayOf(0x50))
+                            }
                         }
                         if (curRumbleLarge > 0 || curRumbleSmall > 0) {
                             applyRumble(curRumbleLarge, curRumbleSmall)
@@ -796,7 +891,8 @@ class MainActivity : Activity(), InputManager.InputDeviceListener, SensorEventLi
                     txtImu.text = "Sixaxis X:$imuAx Y:$imuAy Z:$imuAz G:$imuGz"
                 }
                 if (connected) {
-                    if (rttMs >= 0) pillWs.text = "WS: ${rttMs} ms"
+                    val proto = if (useUdp) "UDP" else "WS"
+                    if (rttMs >= 0) pillWs.text = "$proto: ${rttMs} ms"
                     pillUsb.text = if (usbOk) "USB: OK" else "USB: NO"
                     stylePill(pillUsb, ok = usbOk)
                     pillHz.text = "$lastHz Hz"

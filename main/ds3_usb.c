@@ -15,6 +15,7 @@
 
 #include "ds3_usb.h"
 #include "ds3_web.h"
+#include "ds3_udp.h"
 #include "x360_usb.h"
 
 #include <string.h>
@@ -507,9 +508,11 @@ static void ds3_usb_tx_task(void *arg)
             cur_hs.rumble_small,
         };
         if (memcmp(cur_sig, last_pushed, sizeof(cur_sig)) != 0) {
-            // Only advance last_pushed if the WS push was actually queued;
+            // Only advance last_pushed if both WS and UDP pushes were queued/sent;
             // otherwise retry on the next 4 ms tick so fast ramps & stops never drop.
-            if (ds3_web_notify_status()) {
+            bool ws_ok = ds3_web_notify_status();
+            bool udp_ok = ds3_udp_notify_status();
+            if (ws_ok && udp_ok) {
                 memcpy(last_pushed, cur_sig, sizeof(cur_sig));
             }
         }
