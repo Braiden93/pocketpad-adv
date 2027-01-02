@@ -70,7 +70,11 @@ except ImportError:
     )
     QT_LIB = "PyQt6"
 
-import evdev
+IS_WINDOWS = sys.platform == "win32"
+if not IS_WINDOWS:
+    import evdev
+else:
+    evdev = None  # type: ignore[assignment]
 
 # Import core protocol & evdev engine from pocketpad_bridge.py in the same folder
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -565,43 +569,75 @@ class BridgeWorker:
         self.state = None
 
     def _run(self) -> None:
-        try:
-            gp = evdev.InputDevice(self.gp_path)
-            motion = evdev.InputDevice(self.motion_path) if self.motion_path else None
-        except OSError as exc:
-            self.signals.error_occurred.emit(f"Cannot open gamepad: {exc}")
-            return
+        gp = None
+        motion = None
+        if IS_WINDOWS:
+            from win_input import WinControllerState, discover_windows_devices
 
-        state = ControllerState(
-            gp,
-            motion,
-            deadzone=self.deadzone,
-            square_scale=True,
-            rumble_scale=self.rumble_scale,
-        )
-        self.state = state
+            win_devs = discover_windows_devices()
+            chosen = next((d for d in win_devs if d.path == self.gp_path), None)
+            if chosen is None:
+                self.signals.error_occurred.emit("Selected Windows controller is no longer connected.")
+                return
+            try:
+                state = WinControllerState(
+                    chosen,
+                    deadzone=self.deadzone,
+                    square_scale=True,
+                    rumble_scale=self.rumble_scale,
+                )
+            except Exception as exc:
+                self.signals.error_occurred.emit(f"Cannot open controller: {exc}")
+                return
+            self.state = state
 
-        def input_loop() -> None:
-            fds = {gp.fd: gp}
-            if motion is not None:
-                fds[motion.fd] = motion
-            while not self._stop.is_set():
-                try:
-                    r, _, _ = select.select(list(fds.keys()), [], [], 0.05)
-                except (OSError, ValueError):
-                    break
-                for fd in r:
-                    dev = fds[fd]
+            def input_loop() -> None:
+                while not self._stop.is_set():
                     try:
-                        for ev in dev.read():
-                            if dev is gp:
-                                state.handle_gamepad_event(ev)
-                            elif self.gyro_enabled:
-                                state.handle_motion_event(ev)
+                        state.poll_input()
                     except OSError:
                         self.signals.error_occurred.emit("Controller disconnected")
                         self._stop.set()
                         return
+                    time.sleep(0.004)
+        else:
+            try:
+                gp = evdev.InputDevice(self.gp_path)
+                motion = evdev.InputDevice(self.motion_path) if self.motion_path else None
+            except OSError as exc:
+                self.signals.error_occurred.emit(f"Cannot open gamepad: {exc}")
+                return
+
+            state = ControllerState(
+                gp,
+                motion,
+                deadzone=self.deadzone,
+                square_scale=True,
+                rumble_scale=self.rumble_scale,
+            )
+            self.state = state
+
+            def input_loop() -> None:
+                fds = {gp.fd: gp}
+                if motion is not None:
+                    fds[motion.fd] = motion
+                while not self._stop.is_set():
+                    try:
+                        r, _, _ = select.select(list(fds.keys()), [], [], 0.05)
+                    except (OSError, ValueError):
+                        break
+                    for fd in r:
+                        dev = fds[fd]
+                        try:
+                            for ev in dev.read():
+                                if dev is gp:
+                                    state.handle_gamepad_event(ev)
+                                elif self.gyro_enabled:
+                                    state.handle_motion_event(ev)
+                        except OSError:
+                            self.signals.error_occurred.emit("Controller disconnected")
+                            self._stop.set()
+                            return
 
         self._in_thread = threading.Thread(target=input_loop, name="PocketPad-Evdev", daemon=True)
         self._in_thread.start()
@@ -711,10 +747,16 @@ class BridgeWorker:
         finally:
             state.set_rumble(0, 0)
             client.close()
-            try:
-                gp.close()
-            except Exception:
-                pass
+            if hasattr(state, "close"):
+                try:
+                    state.close()
+                except Exception:
+                    pass
+            if gp is not None:
+                try:
+                    gp.close()
+                except Exception:
+                    pass
             if motion is not None:
                 try:
                     motion.close()
@@ -1124,32 +1166,44 @@ class MainWindow(QMainWindow):
     def _refresh_controllers(self) -> None:
         self.pad_combo.clear()
         self.detected_pairs.clear()
-        try:
-            gamepads, motions = discover_devices()
-        except Exception:
-            gamepads, motions = [], []
+        if IS_WINDOWS:
+            try:
+                from win_input import discover_windows_devices
 
-        for gp in gamepads:
-            mot = match_motion_device(gp, motions)
-            tag = " + IMU" if mot is not None else ""
-            short_name = gp.name.replace("Sony Interactive Entertainment ", "").replace("Wireless Controller", "Controller")
-            label = f"{short_name} ({Path(gp.path).name}{tag})"
-            self.detected_pairs.append((gp.path, mot.path if mot else None, label))
-            self.pad_combo.addItem(label)
-            self.pad_combo.setItemData(self.pad_combo.count() - 1, f"{gp.name} — {gp.path}", Qt.ItemDataRole.ToolTipRole)
-            try:
-                gp.close()
+                win_devs = discover_windows_devices()
             except Exception:
-                pass
-        for m in motions:
+                win_devs = []
+            for d in win_devs:
+                self.detected_pairs.append((d.path, "hid" if d.has_imu else None, d.name))
+                self.pad_combo.addItem(d.name)
+                self.pad_combo.setItemData(self.pad_combo.count() - 1, f"{d.name} — {d.path}", Qt.ItemDataRole.ToolTipRole)
+        else:
             try:
-                m.close()
+                gamepads, motions = discover_devices()
             except Exception:
-                pass
+                gamepads, motions = [], []
+
+            for gp in gamepads:
+                mot = match_motion_device(gp, motions)
+                tag = " + IMU" if mot is not None else ""
+                short_name = gp.name.replace("Sony Interactive Entertainment ", "").replace("Wireless Controller", "Controller")
+                label = f"{short_name} ({Path(gp.path).name}{tag})"
+                self.detected_pairs.append((gp.path, mot.path if mot else None, label))
+                self.pad_combo.addItem(label)
+                self.pad_combo.setItemData(self.pad_combo.count() - 1, f"{gp.name} — {gp.path}", Qt.ItemDataRole.ToolTipRole)
+                try:
+                    gp.close()
+                except Exception:
+                    pass
+            for m in motions:
+                try:
+                    m.close()
+                except Exception:
+                    pass
 
         if not self.detected_pairs:
             self.pad_combo.addItem("No controller detected — plug in or pair via Bluetooth")
-            self.footer_lbl.setText("No gamepad found in /dev/input/event*. Click Rescan after pairing.")
+            self.footer_lbl.setText("No controller found. Plug in or pair a gamepad and click Rescan.")
         else:
             has_imu = self.detected_pairs[0][1] is not None
             self.imu_label.setText(

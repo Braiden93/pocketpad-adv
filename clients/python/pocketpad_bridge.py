@@ -24,12 +24,19 @@ import threading
 import time
 import urllib.request
 
-try:
-    import evdev
-    from evdev import ecodes, ff
-except ImportError:
-    print("Error: python-evdev is required (e.g. `sudo pacman -S python-evdev` or `pip install evdev`).", file=sys.stderr)
-    sys.exit(1)
+IS_WINDOWS = sys.platform == "win32"
+
+if not IS_WINDOWS:
+    try:
+        import evdev
+        from evdev import ecodes, ff
+    except ImportError:
+        print("Error: python-evdev is required on Linux (e.g. `sudo pacman -S python-evdev` or `pip install evdev`).", file=sys.stderr)
+        sys.exit(1)
+else:
+    evdev = None  # type: ignore[assignment]
+    ecodes = None  # type: ignore[assignment]
+    ff = None  # type: ignore[assignment]
 
 # DS3 button bitmasks (matches main/ds3_state.h)
 BTN_SELECT   = 1 << 0
@@ -554,76 +561,121 @@ def main() -> int:
     ap.add_argument("--switch-mode", choices=["ps3", "x360"], help="Switch PocketPad-ADV USB mode and exit")
     args = ap.parse_args()
 
-    gamepads, motions = discover_devices()
-    if args.list:
-        print("Gamepads:")
-        for d in gamepads:
-            print(f"  {d.path}  [{d.info.vendor:04x}:{d.info.product:04x}]  {d.name}")
-        print("Motion Sensors:")
-        for d in motions:
-            print(f"  {d.path}  [{d.info.vendor:04x}:{d.info.product:04x}]  {d.name}")
-        return 0
+    if IS_WINDOWS:
+        from win_input import WinControllerState, discover_windows_devices
 
-    if not args.host:
-        ap.error("host IP is required (or pass --list)")
-
-    if args.switch_mode:
-        switch_mode(args.host, args.port, args.switch_mode)
-        return 0
-
-    if args.device:
-        gp = evdev.InputDevice(args.device)
-    else:
-        if not gamepads:
-            print("No gamepad found in /dev/input/event*. Pair or plug in a controller first.", file=sys.stderr)
+        win_devs = discover_windows_devices()
+        if args.list:
+            print("Windows Controllers:")
+            for d in win_devs:
+                print(f"  {d.path}  {d.name}")
+            return 0
+        if not args.host:
+            ap.error("host IP is required (or pass --list)")
+        if args.switch_mode:
+            switch_mode(args.host, args.port, args.switch_mode)
+            return 0
+        if not win_devs:
+            print("No XInput or DualSense/DS4 controller detected on Windows.", file=sys.stderr)
             return 1
-        gp = gamepads[0]
+        chosen = win_devs[0]
+        if args.device:
+            for d in win_devs:
+                if d.path == args.device:
+                    chosen = d
+                    break
+        print(f"Gamepad : {chosen.name} ({chosen.path})")
+        use_udp = (args.transport == "udp")
+        print(f"Target  : {'udp' if use_udp else 'ws'}://{args.host}:{args.udp_port if use_udp else args.port} @ {args.rate} Hz")
+        rumble_scale = 0.0 if args.no_rumble else args.rumble_scale
+        state = WinControllerState(chosen, args.deadzone, not args.no_square, rumble_scale=rumble_scale)
+        stop_ev = threading.Event()
+        signal.signal(signal.SIGINT, lambda *_: stop_ev.set())
+        signal.signal(signal.SIGTERM, lambda *_: stop_ev.set())
 
-    motion = None
-    if not args.no_gyro:
-        if args.motion:
-            motion = evdev.InputDevice(args.motion)
-        else:
-            motion = match_motion_device(gp, motions)
-
-    print(f"Gamepad : {gp.path} ({gp.name})")
-    if motion:
-        print(f"Motion  : {motion.path} ({motion.name})")
-    else:
-        print("Motion  : None (buttons + sticks only)")
-    use_udp = (args.transport == "udp")
-    if use_udp:
-        print(f"Target  : udp://{args.host}:{args.udp_port} @ {args.rate} Hz (deadzone={args.deadzone:.2f}, WMM VO)")
-    else:
-        print(f"Target  : ws://{args.host}:{args.port}/ws @ {args.rate} Hz (deadzone={args.deadzone:.2f})")
-
-    rumble_scale = 0.0 if args.no_rumble else args.rumble_scale
-    state = ControllerState(gp, motion, args.deadzone, not args.no_square, rumble_scale=rumble_scale)
-    stop_ev = threading.Event()
-    signal.signal(signal.SIGINT, lambda *_: stop_ev.set())
-    signal.signal(signal.SIGTERM, lambda *_: stop_ev.set())
-
-    # Background evdev reader thread
-    def input_loop() -> None:
-        fds = {gp.fd: gp}
-        if motion is not None:
-            fds[motion.fd] = motion
-        while not stop_ev.is_set():
-            r, _, _ = select.select(list(fds.keys()), [], [], 0.05)
-            for fd in r:
-                dev = fds[fd]
+        def win_input_loop() -> None:
+            while not stop_ev.is_set():
                 try:
-                    for ev in dev.read():
-                        if dev is gp:
-                            state.handle_gamepad_event(ev)
-                        else:
-                            state.handle_motion_event(ev)
-                except OSError:
+                    state.poll_input()
+                except OSError as exc:
+                    print(f"\n{exc}", file=sys.stderr)
                     stop_ev.set()
                     return
+                time.sleep(0.004)
 
-    t_in = threading.Thread(target=input_loop, daemon=True)
-    t_in.start()
+        t_in = threading.Thread(target=win_input_loop, daemon=True)
+        t_in.start()
+    else:
+        gamepads, motions = discover_devices()
+        if args.list:
+            print("Gamepads:")
+            for d in gamepads:
+                print(f"  {d.path}  [{d.info.vendor:04x}:{d.info.product:04x}]  {d.name}")
+            print("Motion Sensors:")
+            for d in motions:
+                print(f"  {d.path}  [{d.info.vendor:04x}:{d.info.product:04x}]  {d.name}")
+            return 0
+
+        if not args.host:
+            ap.error("host IP is required (or pass --list)")
+
+        if args.switch_mode:
+            switch_mode(args.host, args.port, args.switch_mode)
+            return 0
+
+        if args.device:
+            gp = evdev.InputDevice(args.device)
+        else:
+            if not gamepads:
+                print("No gamepad found in /dev/input/event*. Pair or plug in a controller first.", file=sys.stderr)
+                return 1
+            gp = gamepads[0]
+
+        motion = None
+        if not args.no_gyro:
+            if args.motion:
+                motion = evdev.InputDevice(args.motion)
+            else:
+                motion = match_motion_device(gp, motions)
+
+        print(f"Gamepad : {gp.path} ({gp.name})")
+        if motion:
+            print(f"Motion  : {motion.path} ({motion.name})")
+        else:
+            print("Motion  : None (buttons + sticks only)")
+        use_udp = (args.transport == "udp")
+        if use_udp:
+            print(f"Target  : udp://{args.host}:{args.udp_port} @ {args.rate} Hz (deadzone={args.deadzone:.2f}, WMM VO)")
+        else:
+            print(f"Target  : ws://{args.host}:{args.port}/ws @ {args.rate} Hz (deadzone={args.deadzone:.2f})")
+
+        rumble_scale = 0.0 if args.no_rumble else args.rumble_scale
+        state = ControllerState(gp, motion, args.deadzone, not args.no_square, rumble_scale=rumble_scale)
+        stop_ev = threading.Event()
+        signal.signal(signal.SIGINT, lambda *_: stop_ev.set())
+        signal.signal(signal.SIGTERM, lambda *_: stop_ev.set())
+
+        # Background evdev reader thread
+        def input_loop() -> None:
+            fds = {gp.fd: gp}
+            if motion is not None:
+                fds[motion.fd] = motion
+            while not stop_ev.is_set():
+                r, _, _ = select.select(list(fds.keys()), [], [], 0.05)
+                for fd in r:
+                    dev = fds[fd]
+                    try:
+                        for ev in dev.read():
+                            if dev is gp:
+                                state.handle_gamepad_event(ev)
+                            else:
+                                state.handle_motion_event(ev)
+                    except OSError:
+                        stop_ev.set()
+                        return
+
+        t_in = threading.Thread(target=input_loop, daemon=True)
+        t_in.start()
 
     client: RawUdpClient | RawWebSocket = RawUdpClient(args.host, args.udp_port) if use_udp else RawWebSocket(args.host, args.port)
     period = 1.0 / max(10, min(1000, args.rate))

@@ -1,0 +1,8 @@
+# Core desktop GUI (PyQt6 or PySide6; PyQt6 is pre-installed on many Linux distros)
+PyQt6>=6.5
+
+# Linux native controller + DualSense/DS4 Motion Sensors + FF_RUMBLE
+evdev>=1.6; sys_platform == "linux"
+
+# Optional on Windows: native DualSense/DS4 Sixaxis IMU over USB/BT (XInput works with zero packages)
+# hidapi>=0.14; sys_platform == "win32"
